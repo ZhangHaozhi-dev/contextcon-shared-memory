@@ -21,7 +21,7 @@ def main() -> None:
         print("connect mode:", backed.connect())
     else:
         print(f"offline demo; key configured: {backed.client.available} "
-              f"(mode would be {backed.mode}; pass --live to call Meko)")
+              f"(not connected; pass --live to call Meko)")
 
     model = BudgetGuard(LocalStubModel(), token_budget=2000)
     researcher = Agent("researcher", mem, model)

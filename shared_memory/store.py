@@ -36,6 +36,20 @@ class Conflict:
     reason: str
 
 
+def _tokens(text: str) -> set[str]:
+    """Word tokens plus CJK unigrams/bigrams: a Chinese fact like
+    截止日期一月 must match the query 截止 without a segmenter.
+    (Synonyms still do not match -- that is Meko semantic search.)"""
+    text = text.lower()
+    out = set(re.findall(r"[^\W_]+", text))
+    if text.isascii():
+        return out  # fast path: benchmark corpus stays at full speed
+    for run in re.findall(r"[\u4e00-\u9fff\u3040-\u30ff]+", text):
+        out.update(run)
+        out.update(run[i:i + 2] for i in range(len(run) - 1))
+    return out
+
+
 class SharedMemory:
     """Key-addressed shared memory with conflict merge + provenance.
 
@@ -58,10 +72,21 @@ class SharedMemory:
     # ---- write path -----------------------------------------------------
     def write(self, key: str, value: str, *, agent: str, source: str,
               confidence: float = 0.5, tags: tuple[str, ...] = ()) -> MemoryEntry:
-        if not key or not value:
-            raise ValueError("key and value must be non-empty")
-        if not 0.0 <= confidence <= 1.0:
-            raise ValueError("confidence must be in [0, 1]")
+        if not isinstance(key, str) or not key.strip() \
+                or not isinstance(value, str) or not value.strip():
+            raise ValueError("key and value must be non-empty strings")
+        if not isinstance(agent, str) or not agent.strip() \
+                or not isinstance(source, str) or not source.strip():
+            raise ValueError("agent and source must be non-empty strings "
+                             "(provenance is mandatory)")
+        if isinstance(confidence, bool) \
+                or not isinstance(confidence, (int, float)) \
+                or not 0.0 <= confidence <= 1.0:
+            raise ValueError("confidence must be a number in [0, 1]")
+        if isinstance(tags, str) or not all(
+                isinstance(t, str) for t in tags):
+            raise ValueError("tags must be a tuple/list of strings")
+        tags = tuple(tags)
         entry = MemoryEntry(
             id=next(self._ids), key=key, value=value, agent=agent,
             source=source, confidence=confidence, ts=time.time(), tags=tags,
@@ -70,7 +95,9 @@ class SharedMemory:
         if existing is None or existing.value == value:
             if existing is not None:  # corroboration: keep, bump nothing
                 self._audit.append({"op": "corroborate", "key": key,
-                                    "agent": agent, "entry": existing.id})
+                                    "agent": agent, "source": source,
+                                    "confidence": confidence,
+                                    "entry": existing.id})
                 return existing
             self._current[key] = entry
             self._history.append(entry)
@@ -109,18 +136,25 @@ class SharedMemory:
 
     def resolve(self, key: str, *, accept_incoming: bool) -> MemoryEntry:
         """Manually resolve the oldest queued conflict for key."""
-        for i, c in enumerate(self._conflicts):
+        for c in self._conflicts:
             if c.key == key and c.resolution == "queued":
-                del self._conflicts[i]
+                # Keep the conflict record (audit trail); just mark it
+                # resolved so it cannot be resolved twice.
                 if accept_incoming:
+                    current = self._current.get(key, c.existing)
+                    c.incoming.version = current.version + 1
+                    c.incoming.supersedes = current.id
+                    c.resolution = "resolved_accepted"
                     self._current[key] = c.incoming
                     self._history.append(c.incoming)
                     self._audit.append({"op": "resolve_accept", "key": key,
                                         "entry": c.incoming.id})
                     return c.incoming
+                c.resolution = "resolved_kept"
+                current = self._current.get(key, c.existing)
                 self._audit.append({"op": "resolve_keep", "key": key,
-                                    "entry": c.existing.id})
-                return c.existing
+                                    "entry": current.id})
+                return current  # an earlier resolve may have moved it
         raise KeyError(f"no queued conflict for {key!r}")
 
     # ---- read path ------------------------------------------------------
@@ -134,14 +168,17 @@ class SharedMemory:
         queried topic outranks one that merely mentions it in passing
         (cross-reference distractors in benchmark.py measure this).
         """
-        q = set(re.findall(r"[a-z0-9]+", query.lower()))
+        if not isinstance(query, str):
+            raise ValueError("query must be a string")
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+            return []
+        q = _tokens(query)
         if not q:
             return []
         scored = []
         for e in self._current.values():
-            key_tokens = set(re.findall(
-                r"[a-z0-9]+", f"{e.key} {' '.join(e.tags)}".lower()))
-            value_tokens = set(re.findall(r"[a-z0-9]+", e.value.lower()))
+            key_tokens = _tokens(f"{e.key} {' '.join(e.tags)}")
+            value_tokens = _tokens(e.value)
             overlap = 2 * len(q & key_tokens) + len(q & value_tokens)
             if overlap:
                 scored.append((overlap * (0.5 + e.confidence), e))

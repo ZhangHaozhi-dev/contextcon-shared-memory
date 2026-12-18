@@ -2,8 +2,11 @@
 
 ContextCon judging: Use of Meko 30% · Impact & usefulness 25% ·
 Technical execution 20% · Innovation 15% · Presentation 10%.
+Theme: 07 Best auditability — "Show Your Work".
 Submission: recorded demo <5 min + public GitHub repo (+ optional docs
 with metrics). Deadline 2027-01-17 23:59 PT (2027-01-18 15:59 Beijing).
+Repo: https://github.com/ZhangHaozhi-dev/contextcon-shared-memory ·
+Live demo: https://zhanghaozhi-dev.github.io/contextcon-shared-memory/
 
 Numbers below are the real seeded benchmark results (BENCHMARK.md) —
 do not round them into claims they are not (synthetic, offline).
@@ -57,7 +60,7 @@ Record terminal at large font; pre-run each command once off-camera.
 | 1:00–2:00 | Terminal: `python3 demo.py` | "Three agents, one memory. The researcher writes the deadline from the official rules page, confidence 0.95. The planner writes a different deadline from memory of a tweet, 0.40. Watch the conflict record: kept existing, 0.4 is less than 0.95. The rumour lost — and the rejection itself is on record. The reviewer then recalls 'deadline budget' and gets facts with their sources attached. Two other strategies ship alongside: latest-writer-wins for fast-moving facts, and a manual queue for facts a human must adjudicate. And when two agents independently write the same value, that's corroboration, recorded as agreement — not a conflict." [现场演示冲突合并] |
 | 2:00–2:40 | Terminal: `python3 demo_meko.py` (+ `--live` only if rehearsed) | "Meko wiring: the adapter speaks the official Datapack REST API — health, datapack create-or-reuse, memory promotion. Offline by default; with a free-tier key it connects to the shared datapack other agents read from. No key, or free quota exhausted, and it degrades to local — it never falls through to a paid API." [Meko 接入与降级] |
 | 2:40–3:40 | BENCHMARK.md / slide 7–8 | "We measured it. One thousand true-versus-false collisions with noisy confidence and random write order: confidence merge is right 88.7% of the time; last-writer-wins and first-writer-wins are both coin flips, about 50%. Retrieval on 240 facts with distractors and mis-tagging: Hit-at-1 97.9%. Synonym queries drop to 8.3% — token overlap can't do semantics, and that's exactly what Meko search replaces. And retrieving top-5 instead of stuffing everything cuts context tokens by 97.9%. Note the setup is deliberately unkind: fifteen percent of the false writes are overconfident, ten percent of the true ones tentative. Eighty-eight point seven is what the policy earns under noisy confidence — and every one of those thousand decisions is in the audit log, with provenance complete on every winner." [真实指标，含短板] |
-| 3:40–4:10 | Slide 9 + tests terminal flash | "Zero cost by construction: pure standard library, 25 tests, a budget guard that hard-stops at quota with zero paid fallbacks, and an API key that is never printed or logged." [零成本与测试] |
+| 3:40–4:10 | Slide 9 + tests terminal flash | "Zero cost by construction: pure standard library, 40 tests, a budget guard that hard-stops at quota with zero paid fallbacks, and an API key that is never printed or logged." [零成本与测试] |
 | 4:10–4:30 | Slide 10 | "Next: Meko MCP semantic retrieval behind the same interface, and confidence calibration learned from the audit log. Shared memory shouldn't just remember everything — it should be able to explain itself. Thank you." [路线图收尾] |
 
 Timing check: ~430 narration words ≈ 3:20 at 130 wpm; the remaining
@@ -86,7 +89,8 @@ narration first, never the benchmark honesty sentence.
   (retrying) — submission itself needs the account; everything else
   (repo, video script, docs, metrics) is being made submission-ready
   in parallel so registration is the only critical path.
-- Online demo not deployed yet: plan + verified zero-cost options in
-  DEPLOY.md (GitHub Pages static page recommended).
+- Online demo deployed: GitHub Pages from `docs/` at
+  https://zhanghaozhi-dev.github.io/contextcon-shared-memory/
+  (verified live 2026-12-18; zero-cost options audit in DEPLOY.md).
 - MCP memory add/search not wired yet — do not claim it in the video
   beyond "next step".

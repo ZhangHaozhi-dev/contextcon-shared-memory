@@ -31,9 +31,9 @@ Stuffing all 240 entries costs ~5958 tokens (chars/4 estimate); top-5 retrieval 
 
 | Entries | Writes/sec | Search mean | Search p95 |
 |---|---|---|---|
-| 100 | 435986 | 0.522 ms | 0.57 ms |
-| 1000 | 404252 | 5.291 ms | 5.376 ms |
-| 10000 | 378756 | 62.545 ms | 85.499 ms |
+| 100 | 289328 | 0.622 ms | 0.707 ms |
+| 1000 | 319955 | 7.304 ms | 11.346 ms |
+| 10000 | 288134 | 78.721 ms | 114.08 ms |
 
 Search is a linear scan with per-entry tokenisation -- fine at demo scale, the first thing to replace (inverted index locally, Meko semantic search remotely) beyond ~10k entries.
 

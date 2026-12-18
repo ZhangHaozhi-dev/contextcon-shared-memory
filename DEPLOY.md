@@ -1,8 +1,10 @@
 # Online demo: zero-cost hosting verification
 
-Checked 2026-12-18 against official docs. **Nothing has been
-registered or deployed** — this is the verified plan, ready to execute
-on approval. ContextCon's required submission is a <5-minute video +
+Checked 2026-12-18 against official docs. **Update (2026-12-18 audit):
+deployed** — GitHub Pages serves `docs/` at
+https://zhanghaozhi-dev.github.io/contextcon-shared-memory/ (HTTP 200,
+verified unauthenticated). The options audit below is kept as the
+record of why this host was chosen. ContextCon's required submission is a <5-minute video +
 public GitHub repo (docs optional); an online demo is a presentation
 bonus, so it must cost $0 and must never expose the Meko API key.
 
@@ -47,7 +49,7 @@ server-side secrets, never in the repo or client code.
 - No paid tier, no card, no trial that converts: if a flow asks for
   payment details, stop — that option is disqualified.
 
-## Deploy steps (when approved — not executed yet)
+## Deploy steps (executed; kept for re-deploy/verification)
 
 1. Create the public GitHub repo; push this directory (secrets excluded
    by `.gitignore`; verify with `git ls-files | grep -i secret` → empty).

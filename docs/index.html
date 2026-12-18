@@ -11,6 +11,8 @@
   pre { background: #111; color: #eee; padding: 1rem; overflow-x: auto;
         border-radius: 6px; min-height: 12rem; white-space: pre-wrap; }
   .note { color: #555; font-size: .9rem; }
+  :focus-visible { outline: 2px solid #111; outline-offset: 2px; }
+  button:disabled { opacity: .45; cursor: default; }
 </style>
 </head>
 <body>
@@ -29,7 +31,7 @@ Meko as the shared persistence layer (see the repository README).</p>
   <button id="reset">Reset</button>
   <button id="copy">Copy full output</button>
 </p>
-<pre id="out">Press step 1…</pre>
+<pre id="out" aria-live="polite">Press step 1…</pre>
 <p class="note">Merge strategy: <strong>confidence</strong> (higher confidence
 wins; the loser stays in the conflict record and audit log, never in the
 version history).</p>
@@ -85,7 +87,13 @@ class SharedMemory {
 }
 
 let mem = new SharedMemory();
+let stepDone = 0;
 const out = document.getElementById("out");
+const stepBtns = ["step1","step2","step3","step4"]
+  .map(id => document.getElementById(id));
+function paintSteps() {
+  stepBtns.forEach((b, i) => { b.disabled = i !== stepDone; });
+}
 function render(extra = "") {
   const lines = ["== shared snapshot ==", mem.snapshot() || "  (empty)",
                  "", "== conflicts =="];
@@ -98,16 +106,19 @@ function render(extra = "") {
   out.textContent = lines.join("\n");
 }
 document.getElementById("step1").onclick = () => {
+  stepDone = 1; paintSteps();
   mem.write("deadline", "2027-01-18 15:59 Beijing", "researcher",
             "official rules page", 0.95);
   render();
 };
 document.getElementById("step2").onclick = () => {
+  stepDone = 2; paintSteps();
   mem.write("deadline", "2027-01-19", "planner", "memory of a tweet", 0.40);
   render("Planner's rumour lost the merge; the official value stands and " +
          "the rejection is on record.");
 };
 document.getElementById("step3").onclick = () => {
+  stepDone = 3; paintSteps();
   mem.write("plan", "ship shared-memory prototype first", "planner",
             "planning session", 0.8);
   mem.write("budget_rule", "local/free model only, stop at quota",
@@ -115,17 +126,29 @@ document.getElementById("step3").onclick = () => {
   render();
 };
 document.getElementById("step4").onclick = () => {
+  stepDone = 4; paintSteps();
   const hits = mem.search("deadline budget")
     .map(e => `${e.key} = ${e.value} (by ${e.agent}, src ${e.source}, ` +
               `conf ${e.confidence})`);
   render("== reviewer recalls 'deadline budget' ==\n" + hits.join("\n"));
 };
 document.getElementById("reset").onclick = () => {
-  mem = new SharedMemory(); render();
+  mem = new SharedMemory(); stepDone = 0; paintSteps(); render();
 };
-document.getElementById("copy").onclick = async () => {
-  await navigator.clipboard.writeText(out.textContent);
+document.getElementById("copy").onclick = async (ev) => {
+  let copied = false;
+  try { await navigator.clipboard.writeText(out.textContent); copied = true; }
+  catch {
+    const ta = document.createElement("textarea");
+    ta.value = out.textContent; document.body.appendChild(ta);
+    ta.select();
+    try { copied = document.execCommand("copy"); } catch { copied = false; }
+    ta.remove();
+  }
+  ev.target.textContent = copied ? "Copied ✓" : "Copy failed — select text";
+  setTimeout(() => { ev.target.textContent = "Copy full output"; }, 2000);
 };
+paintSteps();
 render();
 </script>
 </body>

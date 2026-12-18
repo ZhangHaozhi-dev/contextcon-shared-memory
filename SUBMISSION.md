@@ -1,0 +1,85 @@
+# HackerEarth 提交文案草稿 — Shared Memory with Provenance
+
+> 状态：草稿，**未提交**。HackerEarth 报名卡新手引导 Step 2（等 Ethan
+> 点选 Participate in hackathons）；报名完成前无法打开提交入口核对表单
+> 字段，下表按官方页 https://www.hackerearth.com/lp/challenges/contextcon
+> （2026-12-18 核）预备，提交前逐项对表单原文。
+> 主题：**07 Best auditability — "Show Your Work"**（官方八主题之一，
+> 要求能答 "why did the agent do that?"）。截止 2027-01-17 23:59 PT
+> = 2027-01-18 15:59 北京时间，预留至少 1 天缓冲。
+> 评审：Use of Meko 30% · Impact 25% · Technical 20% · Innovation 15% ·
+> Presentation 10%。奖金 $10,000（大奖 $4,000 / $2,500 / $1,500 /
+> Best use of shared memory $1,000 / People's choice $1,000）。
+> 资格：全球 18+，单人或 1–4 人队，免费，须用 Meko 作 context layer。
+
+## Project title
+
+Shared Memory with Provenance — multi-agent memory that can show its work
+
+## One-liner
+
+Agents that share memory also share each other's mistakes. Every write
+here carries provenance (agent, source, confidence), conflicts merge by
+an explicit strategy instead of silently overwriting, and every decision
+— including rejections — is in an audit log, on top of a Meko datapack.
+
+## Links
+
+- GitHub repository (public, MIT):
+  https://github.com/ZhangHaozhi-dev/contextcon-shared-memory
+- Live demo (static port, no key, no cost):
+  https://zhanghaozhi-dev.github.io/contextcon-shared-memory/
+- Demo video (<5 min): `[TODO: 录制后填链接，脚本见 PRESENTATION.md]`
+
+## Description（可直接粘贴，提交前按表单字数限制裁剪）
+
+Problem: in a multi-agent system, one agent's rumour silently overwrites
+another's verified fact, and afterwards nobody can answer "why do we
+believe this?" Shared memory without governance is shared amnesia about
+sources.
+
+What we built: a shared-memory layer where (1) every write carries
+agent + source + confidence + version chain; (2) same-key conflicts are
+merged by an explicit strategy — confidence (higher wins, ties to newer),
+latest, or a manual queue a human resolves — never silently overwritten;
+(3) corroboration (same value, another agent) is recorded as agreement,
+not a conflict; (4) retrieval is field-weighted token overlap weighted by
+confidence; (5) a BudgetGuard hard-stops at the free/local token ceiling
+with zero paid fallbacks, by construction.
+
+How Meko is used: Meko is the shared persistence layer underneath — the
+datapack other agents connect to. `shared_memory/meko.py` implements the
+official Datapack REST API (health, datapack list/create/describe,
+memory promotion, ensure-datapack reuse-or-create) with bearer auth +
+mandatory User-Agent, tested offline against a fake transport (auth
+headers, HTTP 402 free-tier ceiling → hard stop, error messages that
+never leak the key, URL-quoted ids, degrade-to-local on any failure).
+`[TODO: MCP memory add/search 接通后补：语义检索实测、datapack 同步
+证据；未接通前不得写成已完成——当前状态见 README "Not yet wired"]`
+
+Measured (seeded, synthetic, offline, reproducible with
+`python3 benchmark.py`; full methodology in BENCHMARK.md):
+conflict-merge accuracy 88.7% (confidence) vs 49.8% last-writer-wins /
+50.2% first-writer on 1,000 true-vs-false collisions with noisy
+confidence; 100% conflict detection, provenance completeness and audit
+coverage; 0/200 corroboration false conflicts; retrieval Hit@1 97.9%,
+Recall@5 79.2%, MRR 0.990 (240 entries with distractors); synonym-query
+Hit@1 8.3% — the token-overlap limit Meko semantic search closes,
+reported not hidden; context tokens per query ~5,958 → ~127 (−97.9%).
+
+Zero cost: pure Python standard library, no install, no network and no
+API key needed to run the demo, tests (40) or benchmark; the Meko key
+(if present) is read from env/0600 file, never printed or logged, and
+the free-tier ceiling stops work instead of paying.
+
+## 提交前核对清单
+
+- [ ] HackerEarth 报名完成（Ethan 点选 Step 2），打开提交入口核表单
+      字段/字数/附件/主题选择项原文，回填本草稿
+- [ ] Meko MCP memory add/search 接通并实测（Use of Meko 占 30%，
+      当前只有 REST datapack 层——最大短板），或明确以 REST+降级叙事提交
+- [ ] 演示视频 <5 分钟录制上传（脚本 PRESENTATION.md，目标 4:30），
+      画面无密钥、无个人信息
+- [ ] 仓库公开、README 链接与 live demo 无痕可打开（2026-12-18 已验
+      HTTP 200；提交前复验，本地改动须先同步远端 head）
+- [ ] Ethan 本人确认后才提交；领奖渠道/KYC/税表以官方通知为准预备

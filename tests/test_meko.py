@@ -101,5 +101,33 @@ class TestBackedMemory(unittest.TestCase):
         self.assertEqual(status["local_keys"], 1)
 
 
+class TestDegradeAndRedact(unittest.TestCase):
+    def test_connect_degrades_on_api_and_network_errors(self):
+        t = FakeTransport([(500, {"error": {"code": "E", "message": "boom"}})])
+        backed = MekoBackedMemory(SharedMemory(),
+                                  MekoClient(api_key=FAKE_KEY, transport=t))
+        self.assertEqual(backed.mode, "local-stub")  # key != connected
+        self.assertEqual(backed.connect(), "local-stub")
+
+        def down(*args):
+            raise OSError("network down")
+        backed = MekoBackedMemory(
+            SharedMemory(), MekoClient(api_key=FAKE_KEY, transport=down))
+        self.assertEqual(backed.connect(), "local-stub")
+
+    def test_datapack_id_is_url_quoted(self):
+        t = FakeTransport([(200, {"data": {}})])
+        MekoClient(api_key=FAKE_KEY, transport=t).describe_datapack("../health?x=1")
+        self.assertTrue(t.calls[0][1].endswith(
+            "/datapacks/..%2Fhealth%3Fx%3D1"))
+
+    def test_server_echoed_key_is_redacted(self):
+        t = FakeTransport([(401, {"error": {
+            "code": "X", "message": f"echo {FAKE_KEY}"}})])
+        with self.assertRaises(MekoError) as ctx:
+            MekoClient(api_key=FAKE_KEY, transport=t).list_datapacks()
+        self.assertNotIn(FAKE_KEY, str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

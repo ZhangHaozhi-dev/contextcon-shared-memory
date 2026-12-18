@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -98,8 +99,11 @@ class MekoClient:
                 f"free-tier ceiling ({err.get('code', '402')}); stopping, not paying")
         if status >= 400:
             err = data.get("error", {}) if isinstance(data, dict) else {}
-            raise MekoError(status, err.get("code", "UNKNOWN"),
-                            err.get("message", "request failed"))
+            message = str(err.get("message", "request failed"))
+            if self._key and self._key in message:
+                # A server echoing the key back must not leak it into logs.
+                message = message.replace(self._key, "[redacted]")
+            raise MekoError(status, err.get("code", "UNKNOWN"), message)
         return data.get("data", data) if isinstance(data, dict) else data
 
     # -- official endpoints ----------------------------------------------
@@ -108,16 +112,25 @@ class MekoClient:
         return self._request("GET", "/health", auth=False)
 
     def list_datapacks(self, limit: int = 100):
-        return self._request("GET", f"/datapacks?limit={int(limit)}")
+        if not isinstance(limit, int) or isinstance(limit, bool):
+            raise ValueError("limit must be an int")
+        limit = min(1000, max(1, limit))  # official range 1..1000
+        return self._request("GET", f"/datapacks?limit={limit}")
 
     def create_datapack(self, name: str, description: str = ""):
-        payload: dict = {"name": name}
+        # Official validation: 3..60 chars, no HTML tag.
+        if not isinstance(name, str) or not 3 <= len(name.strip()) <= 60 \
+                or "<" in name or ">" in name:
+            raise ValueError("datapack name must be 3..60 chars, no HTML")
+        payload: dict = {"name": name.strip()}
         if description:
             payload["description"] = description
         return self._request("POST", "/datapacks", payload)
 
     def describe_datapack(self, datapack_id: str):
-        return self._request("GET", f"/datapacks/{datapack_id}")
+        return self._request(
+            "GET", "/datapacks/" + urllib.parse.quote(
+                str(datapack_id), safe=""))
 
     def promote_memories(self, datapack_id: str, memory_ids: list):
         """POST /promote-memories -- share private memories into the pack."""
@@ -129,8 +142,10 @@ class MekoClient:
         """Return existing datapack with this name, else create it."""
         listing = self.list_datapacks()
         items = listing.get("items", []) if isinstance(listing, dict) else listing
-        for item in items or []:
-            if item.get("datapack_name") == name or item.get("name") == name:
+        for item in items if isinstance(items, list) else []:
+            if isinstance(item, dict) and (
+                    item.get("datapack_name") == name
+                    or item.get("name") == name):
                 return item
         return self.create_datapack(name, description)
 
@@ -147,7 +162,9 @@ class MekoBackedMemory:
         self.client = client or MekoClient()
         self.datapack_name = datapack_name
         self.datapack_id: str | None = None
-        self.mode = "meko" if self.client.available else "local-stub"
+        # Honest until connect() actually succeeds: having a key is not
+        # the same as being connected to Meko.
+        self.mode = "local-stub"
 
     def connect(self) -> str:
         if not self.client.available:
@@ -159,15 +176,23 @@ class MekoBackedMemory:
                 "ContextCon multi-agent shared memory (provenance + conflict merge)")
             self.datapack_id = pack.get("datapack_id") or pack.get("id")
             self.mode = "meko"
-        except (MekoUnavailable, MekoQuotaError):
+        except (MekoUnavailable, MekoQuotaError, MekoError, OSError):
+            # No key, quota ceiling, API error or network down: degrade
+            # to local and say so; never crash, never pay.
             self.mode = "local-stub"
+            self.datapack_id = None
         return self.mode
 
     def status(self) -> dict:
         out = {"mode": self.mode, "datapack_id": self.datapack_id,
                "local_keys": len(self.memory.snapshot())}
         if self.mode == "meko" and self.datapack_id:
-            info = self.client.describe_datapack(self.datapack_id)
+            try:
+                info = self.client.describe_datapack(self.datapack_id)
+            except (MekoUnavailable, MekoQuotaError, MekoError, OSError):
+                out["mode"] = self.mode = "local-stub"
+                out["meko_error"] = "describe failed; degraded to local"
+                return out
             out["meko_memory_count"] = info.get("memory_count")
             out["meko_collective_memory_count"] = info.get(
                 "collective_memory_count")

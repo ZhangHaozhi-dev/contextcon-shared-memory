@@ -18,6 +18,9 @@ class LocalStubModel:
     name = "local-stub"
 
     def complete(self, prompt: str, *, max_tokens: int = 128) -> str:
+        if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) \
+                or max_tokens <= 0:
+            raise ValueError("max_tokens must be a positive int")
         lines = [ln.strip() for ln in prompt.splitlines() if ln.strip()]
         summary = "; ".join(lines[:3])
         return summary[: max_tokens * 4]
@@ -27,7 +30,8 @@ class BudgetGuard:
     """Wraps any model client; counts tokens and hard-stops at ceiling."""
 
     def __init__(self, model, token_budget: int) -> None:
-        if token_budget <= 0:
+        if not isinstance(token_budget, int) \
+                or isinstance(token_budget, bool) or token_budget <= 0:
             raise ValueError("token_budget must be positive")
         self.model = model
         self.token_budget = token_budget
@@ -38,6 +42,9 @@ class BudgetGuard:
         return self.token_budget - self.used
 
     def complete(self, prompt: str, *, max_tokens: int = 128) -> str:
+        if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) \
+                or max_tokens <= 0:
+            raise ValueError("max_tokens must be a positive int")
         est = max(1, len(prompt) // 4) + max_tokens
         if est > self.remaining:
             raise QuotaExhausted(

@@ -1,6 +1,11 @@
 # Shared Memory with Provenance — multi-agent memory that can show its work
 
-Built for **ContextCon: Remember Everything** (Meko by YugabyteDB).
+Built for **ContextCon: Remember Everything** (Meko by YugabyteDB),
+theme **07 Best auditability — "Show Your Work"** (answer "why did the
+agent do that?" in 2 minutes). Deadline 2027-01-17 23:59 PT
+(2027-01-18 15:59 Beijing). Live demo:
+https://zhanghaozhi-dev.github.io/contextcon-shared-memory/ ·
+Source: https://github.com/ZhangHaozhi-dev/contextcon-shared-memory
 Agents that share memory also share each other's mistakes: one agent's
 rumour silently overwrites another's verified fact, and nobody can answer
 "why do we believe this?" afterwards. This project is a shared-memory
@@ -17,14 +22,15 @@ to run.
 ```bash
 python3 demo.py                          # three agents, one conflict, provenance
 python3 demo_meko.py                     # Meko wiring, offline by default
-python3 -m unittest discover -s tests -v # 25 tests
+python3 -m unittest discover -s tests -v # 40 tests
 python3 benchmark.py                     # seeded metrics (~15 s, see BENCHMARK.md)
 ```
 
 No install step, no network, no API key needed for any of the above.
 Open `docs/index.html` in a browser for a static, client-side port of
-the demo (the page that will be published as the online demo — see
-`DEPLOY.md`; it is not deployed yet).
+the demo — also live at
+https://zhanghaozhi-dev.github.io/contextcon-shared-memory/
+(GitHub Pages from `docs/`, see `DEPLOY.md`).
 
 Expected `demo.py` output (abridged):
 
@@ -129,7 +135,7 @@ demo.py                  three-agent conflict demo
 demo_meko.py             Meko wiring demo (offline default, --live to call Meko)
 benchmark.py             seeded metrics; --write regenerates BENCHMARK.md
 docs/index.html          static interactive demo (GitHub-Pages-ready, see DEPLOY.md)
-tests/                   25 unittest cases (store, Meko adapter, benchmark pieces)
+tests/                   40 unittest cases (store, Meko adapter, benchmark pieces)
 PRESENTATION.md          slide outline + <5-minute demo-video script
 DEPLOY.md                zero-cost online-demo hosting verification
 ```
@@ -139,8 +145,9 @@ DEPLOY.md                zero-cost online-demo hosting verification
 - Local retrieval is token overlap: no synonyms, no embeddings (8.3%
   synonym Hit@1 above). Meko MCP semantic search replaces it behind the
   same interface.
-- Search is a linear scan (~63 ms mean at 10,000 entries on the bench
-  machine): fine at demo scale, first thing to index beyond that.
+- Search is a linear scan (tens of ms mean at 10,000 entries,
+  machine-dependent — see BENCHMARK.md): fine at demo scale, first
+  thing to index beyond that.
 - Confidence is self-reported by agents; calibrating it per source
   (learning which agents/sources to trust from merge outcomes) is the
   natural next layer — the audit log already records the training data.

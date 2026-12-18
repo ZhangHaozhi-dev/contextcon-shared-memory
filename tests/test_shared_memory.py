@@ -99,5 +99,56 @@ class TestBudgetGuard(unittest.TestCase):
         self.assertIn("jan 18", text)
 
 
+class TestBoundary(unittest.TestCase):
+    def test_provenance_fields_mandatory(self):
+        m = SharedMemory()
+        for kw in (dict(key=" ", value="v", agent="a", source="s"),
+                   dict(key="k", value=" ", agent="a", source="s"),
+                   dict(key="k", value="v", agent="", source="s"),
+                   dict(key="k", value="v", agent="a", source=" "),
+                   dict(key="k", value="v", agent="a", source="s",
+                        confidence=True),
+                   dict(key="k", value="v", agent="a", source="s",
+                        tags="deadline")):
+            with self.assertRaises(ValueError):
+                m.write(**kw)
+
+    def test_chinese_searchable_and_limit_guard(self):
+        m = SharedMemory()
+        m.write("截止日期", "一月十八日", agent="a", source="官方")
+        self.assertEqual([e.key for e in m.search("截止日期")], ["截止日期"])
+        self.assertEqual(m.search("截止日期", limit=0), [])
+        self.assertEqual(m.search("截止日期", limit=-1), [])
+
+    def test_queue_resolve_keeps_record_and_versions(self):
+        m = SharedMemory("queue")
+        m.write("k", "v1", agent="a", source="s")
+        m.write("k", "v2", agent="b", source="s")
+        m.write("k", "v3", agent="c", source="s")
+        m.resolve("k", accept_incoming=True)
+        m.resolve("k", accept_incoming=True)
+        self.assertEqual(m.get("k").value, "v3")
+        self.assertEqual([e.version for e in m.provenance("k")], [1, 2, 3])
+        self.assertEqual([c.resolution for c in m.conflicts()],
+                         ["resolved_accepted", "resolved_accepted"])
+        with self.assertRaises(KeyError):
+            m.resolve("k", accept_incoming=True)
+
+    def test_corroboration_audit_carries_source(self):
+        m = SharedMemory()
+        m.write("k", "v", agent="a", source="s1", confidence=0.5)
+        m.write("k", "v", agent="b", source="s2", confidence=0.99)
+        corr = [a for a in m.audit_log() if a["op"] == "corroborate"][0]
+        self.assertEqual(corr["source"], "s2")
+        self.assertEqual(corr["confidence"], 0.99)
+
+    def test_budget_guard_rejects_bad_max_tokens(self):
+        g = BudgetGuard(LocalStubModel(), token_budget=100)
+        with self.assertRaises(ValueError):
+            g.complete("hi", max_tokens=-5)
+        with self.assertRaises(ValueError):
+            LocalStubModel().complete("hi", max_tokens=0)
+
+
 if __name__ == "__main__":
     unittest.main()
