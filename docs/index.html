@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shared Memory with Provenance — ContextCon demo</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 760px;
+         padding: 0 1rem; line-height: 1.5; }
+  button { margin: .25rem .25rem .25rem 0; padding: .45rem .9rem; cursor: pointer; }
+  pre { background: #111; color: #eee; padding: 1rem; overflow-x: auto;
+        border-radius: 6px; min-height: 12rem; white-space: pre-wrap; }
+  .note { color: #555; font-size: .9rem; }
+</style>
+</head>
+<body>
+<h1>Shared Memory with Provenance</h1>
+<p>Three agents share one memory. Every write carries its agent, source and
+confidence; conflicting writes are merged by an explicit strategy instead of
+silently overwriting. This page is a static, client-side port of
+<code>demo.py</code> — no server, no API key, no cost. The real system adds
+Meko as the shared persistence layer (see the repository README).</p>
+
+<p>
+  <button id="step1">1. Researcher writes deadline (official, conf 0.95)</button>
+  <button id="step2">2. Planner writes conflicting deadline (rumour, conf 0.40)</button>
+  <button id="step3">3. Planner + reviewer add plan &amp; budget rule</button>
+  <button id="step4">4. Reviewer recalls “deadline budget”</button>
+  <button id="reset">Reset</button>
+  <button id="copy">Copy full output</button>
+</p>
+<pre id="out">Press step 1…</pre>
+<p class="note">Merge strategy: <strong>confidence</strong> (higher confidence
+wins; the loser stays in the conflict record and audit log, never in the
+version history).</p>
+
+<script>
+"use strict";
+// Minimal port of shared_memory/store.py semantics for the demo scenario.
+class SharedMemory {
+  constructor() { this.current = new Map(); this.history = [];
+                  this.conflicts = []; this.audit = []; }
+  write(key, value, agent, source, confidence) {
+    const entry = { key, value, agent, source, confidence,
+                    version: 1, supersedes: null };
+    const existing = this.current.get(key);
+    if (!existing) {
+      this.current.set(key, entry); this.history.push(entry);
+      this.audit.push(`write ${key} by ${agent}`);
+      return entry;
+    }
+    if (existing.value === value) {
+      this.audit.push(`corroborate ${key} by ${agent}`);
+      return existing;
+    }
+    entry.version = existing.version + 1;
+    if (entry.confidence >= existing.confidence) {
+      this.current.set(key, entry); this.history.push(entry);
+      this.conflicts.push({ key, resolution: "accepted_incoming",
+        reason: `confidence ${entry.confidence} >= ${existing.confidence}` });
+      this.audit.push(`conflict_accepted ${key} by ${agent}`);
+      return entry;
+    }
+    this.conflicts.push({ key, resolution: "kept_existing",
+      reason: `confidence ${entry.confidence} < ${existing.confidence}` });
+    this.audit.push(`conflict_rejected ${key} by ${agent}`);
+    return existing;
+  }
+  search(query, limit = 5) {
+    const q = new Set(query.toLowerCase().match(/[a-z0-9]+/g) || []);
+    const scored = [];
+    for (const e of this.current.values()) {
+      const keyT = new Set(e.key.toLowerCase().match(/[a-z0-9]+/g) || []);
+      const valT = new Set(e.value.toLowerCase().match(/[a-z0-9]+/g) || []);
+      const overlap = 2 * [...q].filter(t => keyT.has(t)).length
+                    + [...q].filter(t => valT.has(t)).length;
+      if (overlap) scored.push([overlap * (0.5 + e.confidence), e]);
+    }
+    return scored.sort((a, b) => b[0] - a[0]).slice(0, limit).map(x => x[1]);
+  }
+  snapshot() {
+    return [...this.current.entries()].sort()
+      .map(([k, e]) => `  ${k} = ${e.value}`).join("\n");
+  }
+}
+
+let mem = new SharedMemory();
+const out = document.getElementById("out");
+function render(extra = "") {
+  const lines = ["== shared snapshot ==", mem.snapshot() || "  (empty)",
+                 "", "== conflicts =="];
+  lines.push(...(mem.conflicts.length
+    ? mem.conflicts.map(c => `  ${c.key}: ${c.resolution} (${c.reason})`)
+    : ["  (none)"]));
+  lines.push("", "== audit log ==",
+             ...mem.audit.map(a => `  ${a}`));
+  if (extra) lines.push("", extra);
+  out.textContent = lines.join("\n");
+}
+document.getElementById("step1").onclick = () => {
+  mem.write("deadline", "2027-01-18 15:59 Beijing", "researcher",
+            "official rules page", 0.95);
+  render();
+};
+document.getElementById("step2").onclick = () => {
+  mem.write("deadline", "2027-01-19", "planner", "memory of a tweet", 0.40);
+  render("Planner's rumour lost the merge; the official value stands and " +
+         "the rejection is on record.");
+};
+document.getElementById("step3").onclick = () => {
+  mem.write("plan", "ship shared-memory prototype first", "planner",
+            "planning session", 0.8);
+  mem.write("budget_rule", "local/free model only, stop at quota",
+            "reviewer", "team policy", 1.0);
+  render();
+};
+document.getElementById("step4").onclick = () => {
+  const hits = mem.search("deadline budget")
+    .map(e => `${e.key} = ${e.value} (by ${e.agent}, src ${e.source}, ` +
+              `conf ${e.confidence})`);
+  render("== reviewer recalls 'deadline budget' ==\n" + hits.join("\n"));
+};
+document.getElementById("reset").onclick = () => {
+  mem = new SharedMemory(); render();
+};
+document.getElementById("copy").onclick = async () => {
+  await navigator.clipboard.writeText(out.textContent);
+};
+render();
+</script>
+</body>
+</html>

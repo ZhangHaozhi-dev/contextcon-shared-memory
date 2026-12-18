@@ -1,0 +1,105 @@
+import json
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from shared_memory import (MekoBackedMemory, MekoClient, MekoError,
+                           MekoQuotaError, MekoUnavailable, SharedMemory,
+                           load_api_key)
+
+FAKE_KEY = "mko_tkn_testkey_not_real"
+
+
+class FakeTransport:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def __call__(self, method, url, headers, body, timeout):
+        self.calls.append((method, url, headers, body))
+        status, payload = self.responses.pop(0)
+        return status, json.dumps(payload).encode()
+
+
+class TestKeyLoading(unittest.TestCase):
+    def test_missing_key_file_returns_none(self):
+        self.assertIsNone(load_api_key(Path("/nonexistent/meko_api_key")))
+
+    def test_no_key_client_unavailable_and_degrades(self):
+        client = MekoClient(api_key="")
+        self.assertFalse(client.available)
+        with self.assertRaises(MekoUnavailable):
+            client.list_datapacks()
+        backed = MekoBackedMemory(SharedMemory(), client)
+        self.assertEqual(backed.connect(), "local-stub")
+        self.assertEqual(backed.status()["mode"], "local-stub")
+
+
+class TestRequests(unittest.TestCase):
+    def test_auth_and_user_agent_headers(self):
+        t = FakeTransport([(200, {"data": {"items": []}})])
+        MekoClient(api_key=FAKE_KEY, transport=t).list_datapacks()
+        method, url, headers, _ = t.calls[0]
+        self.assertEqual(method, "GET")
+        self.assertTrue(url.endswith("/datapacks?limit=100"))
+        self.assertEqual(headers["Authorization"], f"Bearer {FAKE_KEY}")
+        self.assertIn("User-Agent", headers)
+
+    def test_health_needs_no_key(self):
+        t = FakeTransport([(200, {"data": {"status": "ok"}})])
+        out = MekoClient(api_key="", transport=t).health()
+        self.assertEqual(out["status"], "ok")
+        self.assertNotIn("Authorization", t.calls[0][2])
+
+    def test_create_and_ensure_datapack(self):
+        t = FakeTransport([
+            (200, {"data": {"items": []}}),
+            (201, {"data": {"datapack_id": "dp-1", "name": "ctx"}}),
+        ])
+        pack = MekoClient(api_key=FAKE_KEY, transport=t).ensure_datapack("ctx")
+        self.assertEqual(pack["datapack_id"], "dp-1")
+        body = json.loads(t.calls[1][3])
+        self.assertEqual(body["name"], "ctx")
+
+    def test_ensure_reuses_existing(self):
+        t = FakeTransport([(200, {"data": {"items": [
+            {"datapack_id": "dp-9", "datapack_name": "ctx"}]}})])
+        pack = MekoClient(api_key=FAKE_KEY, transport=t).ensure_datapack("ctx")
+        self.assertEqual(pack["datapack_id"], "dp-9")
+        self.assertEqual(len(t.calls), 1)  # no create call
+
+    def test_free_tier_402_is_quota_stop(self):
+        t = FakeTransport([(402, {"error": {
+            "code": "FREE_TIER_DATAPACK_LIMIT", "message": "cap"}})])
+        with self.assertRaises(MekoQuotaError):
+            MekoClient(api_key=FAKE_KEY, transport=t).create_datapack("ctx")
+
+    def test_error_never_leaks_key(self):
+        t = FakeTransport([(401, {"error": {
+            "code": "UNAUTHORIZED", "message": "bad key"}})])
+        with self.assertRaises(MekoError) as ctx:
+            MekoClient(api_key=FAKE_KEY, transport=t).list_datapacks()
+        self.assertNotIn(FAKE_KEY, str(ctx.exception))
+
+
+class TestBackedMemory(unittest.TestCase):
+    def test_connect_and_status_via_meko(self):
+        t = FakeTransport([
+            (200, {"data": {"items": [
+                {"datapack_id": "dp-1", "datapack_name": "contextcon-shared-memory"}]}}),
+            (200, {"data": {"memory_count": 3, "collective_memory_count": 1}}),
+        ])
+        mem = SharedMemory()
+        mem.write("deadline", "jan 18", agent="a", source="rules", confidence=0.9)
+        backed = MekoBackedMemory(mem, MekoClient(api_key=FAKE_KEY, transport=t))
+        self.assertEqual(backed.connect(), "meko")
+        status = backed.status()
+        self.assertEqual(status["datapack_id"], "dp-1")
+        self.assertEqual(status["meko_memory_count"], 3)
+        self.assertEqual(status["local_keys"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,48 @@
+"""Model-layer abstraction with a hard zero-cost budget guard.
+
+Rule (ContextCon hard condition): runtime model usage must be local or
+free-quota only, and must STOP at the quota ceiling -- never fall through
+to a paid API. BudgetGuard enforces that: once the token budget is spent
+it raises QuotaExhausted instead of calling anything billable.
+"""
+from __future__ import annotations
+
+
+class QuotaExhausted(RuntimeError):
+    """Raised when the free/local budget is spent. Callers must stop."""
+
+
+class LocalStubModel:
+    """Deterministic local stand-in: extractive summary, no network."""
+
+    name = "local-stub"
+
+    def complete(self, prompt: str, *, max_tokens: int = 128) -> str:
+        lines = [ln.strip() for ln in prompt.splitlines() if ln.strip()]
+        summary = "; ".join(lines[:3])
+        return summary[: max_tokens * 4]
+
+
+class BudgetGuard:
+    """Wraps any model client; counts tokens and hard-stops at ceiling."""
+
+    def __init__(self, model, token_budget: int) -> None:
+        if token_budget <= 0:
+            raise ValueError("token_budget must be positive")
+        self.model = model
+        self.token_budget = token_budget
+        self.used = 0
+
+    @property
+    def remaining(self) -> int:
+        return self.token_budget - self.used
+
+    def complete(self, prompt: str, *, max_tokens: int = 128) -> str:
+        est = max(1, len(prompt) // 4) + max_tokens
+        if est > self.remaining:
+            raise QuotaExhausted(
+                f"free/local budget exhausted: need ~{est}, "
+                f"remaining {self.remaining}; stopping instead of paying")
+        out = self.model.complete(prompt, max_tokens=max_tokens)
+        self.used += est
+        return out

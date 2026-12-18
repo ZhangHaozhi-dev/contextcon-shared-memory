@@ -1,0 +1,40 @@
+"""Demo: three agents share one memory; a conflict is merged with provenance.
+
+Run:  python3 demo.py
+"""
+from shared_memory import Agent, BudgetGuard, LocalStubModel, SharedMemory
+
+
+def main() -> None:
+    mem = SharedMemory(merge_strategy="confidence")
+    model = BudgetGuard(LocalStubModel(), token_budget=2000)
+    researcher = Agent("researcher", mem, model)
+    planner = Agent("planner", mem, model)
+    reviewer = Agent("reviewer", mem, model)
+
+    researcher.remember("deadline", "2027-01-18 15:59 Beijing",
+                        source="official rules page", confidence=0.95)
+    planner.remember("deadline", "2027-01-19", source="memory of a tweet",
+                     confidence=0.4)  # conflict -> lower confidence loses
+    planner.remember("plan", "ship shared-memory prototype first",
+                     source="planning session", confidence=0.8)
+    reviewer.remember("budget_rule", "local/free model only, stop at quota",
+                      source="team policy", confidence=1.0)
+
+    print("== shared snapshot ==")
+    for k, v in mem.snapshot().items():
+        print(f"  {k} = {v}")
+    print("\n== conflicts ==")
+    for c in mem.conflicts():
+        print(f"  {c.key}: {c.resolution} ({c.reason})")
+    print("\n== provenance: deadline ==")
+    for e in mem.provenance("deadline"):
+        print(f"  v{e.version} {e.value!r} by {e.agent} src={e.source} "
+              f"conf={e.confidence}")
+    print("\n== reviewer recalls 'deadline budget' ==")
+    print(reviewer.summarize("deadline budget"))
+    print(f"\nmodel tokens used: {model.used}/{model.token_budget}")
+
+
+if __name__ == "__main__":
+    main()
