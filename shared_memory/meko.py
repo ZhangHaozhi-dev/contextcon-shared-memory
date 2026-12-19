@@ -197,3 +197,119 @@ class MekoBackedMemory:
             out["meko_collective_memory_count"] = info.get(
                 "collective_memory_count")
         return out
+
+
+MCP_URL = "https://mcp.mekodata.ai/mcp"
+
+
+class MekoMCPClient:
+    """Minimal MCP (streamable HTTP, JSON-RPC) client for Meko memory.
+
+    Live-verified 2026-12-19: initialize + tools/list (49 tools incl.
+    memory_add/memory_search/conversation_create) over Bearer auth.
+    Key never printed/logged; 402 surfaces as MekoQuotaError (stop,
+    never pay). Transport injectable for offline tests.
+    """
+
+    def __init__(self, api_key: str | None = None, *,
+                 url: str = MCP_URL, transport=None,
+                 timeout: float = 30.0) -> None:
+        self._key = api_key if api_key is not None else load_api_key()
+        self.url = url
+        self._transport = transport or _urllib_transport
+        self.timeout = timeout
+        self._id = 0
+        self.conversation_id: str | None = None
+
+    @property
+    def available(self) -> bool:
+        return bool(self._key)
+
+    def _rpc(self, method: str, params: dict | None = None):
+        if not self._key:
+            raise MekoUnavailable("no Meko API key; MCP unavailable")
+        self._id += 1
+        body = json.dumps({"jsonrpc": "2.0", "id": self._id,
+                           "method": method,
+                           "params": params or {}}).encode()
+        headers = {"Authorization": f"Bearer {self._key}",
+                   "User-Agent": USER_AGENT,
+                   "Content-Type": "application/json",
+                   "Accept": "application/json, text/event-stream"}
+        status, raw = self._transport("POST", self.url, headers, body,
+                                      self.timeout)
+        text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+        if self._key in text:
+            text = text.replace(self._key, "[redacted]")
+        if status == 402:
+            raise MekoQuotaError("free-tier ceiling (402); stopping, not paying")
+        payload = None
+        for line in text.splitlines():
+            if line.startswith("data:"):
+                try:
+                    payload = json.loads(line[5:].strip())
+                except ValueError:
+                    pass
+        if payload is None:
+            try:
+                payload = json.loads(text)
+            except ValueError:
+                payload = {}
+        if status >= 400 or (isinstance(payload, dict) and payload.get("error")):
+            err = payload.get("error", {}) if isinstance(payload, dict) else {}
+            raise MekoError(status, str(err.get("code", "MCP")),
+                            str(err.get("message", "MCP call failed"))[:200])
+        return payload.get("result", {}) if isinstance(payload, dict) else {}
+
+    def connect(self) -> dict:
+        result = self._rpc("initialize", {
+            "protocolVersion": "2025-03-26", "capabilities": {},
+            "clientInfo": {"name": "contextcon-shared-memory",
+                           "version": "0.1"}})
+        return result.get("serverInfo", {})
+
+    def list_tools(self) -> list:
+        return [t.get("name") for t in
+                self._rpc("tools/list").get("tools", [])]
+
+    def _call_tool(self, name: str, arguments: dict):
+        result = self._rpc("tools/call",
+                           {"name": name, "arguments": arguments})
+        if result.get("isError"):
+            raise MekoError(200, "TOOL_ERROR",
+                            str(result.get("content"))[:200])
+        structured = result.get("structuredContent")
+        if structured is not None:
+            return structured
+        texts = [c.get("text", "") for c in result.get("content", [])
+                 if isinstance(c, dict)]
+        joined = "\n".join(texts)
+        try:
+            return json.loads(joined)
+        except ValueError:
+            return {"text": joined}
+
+    def ensure_conversation(self) -> str:
+        if not self.conversation_id:
+            out = self._call_tool("conversation_create", {})
+            cid = None
+            if isinstance(out, dict):
+                cid = (out.get("conversation_id") or out.get("id")
+                       or (out.get("conversation") or {}).get("id"))
+            if not cid:
+                raise MekoError(200, "NO_CONVERSATION",
+                                "conversation_create returned no id")
+            self.conversation_id = str(cid)
+        return self.conversation_id
+
+    def memory_add(self, text: str, agent_id: str = "contextcon") -> dict:
+        cid = self.ensure_conversation()
+        return self._call_tool("memory_add", {
+            "text": text, "conversation_id": cid, "agent_id": agent_id})
+
+    def memory_search(self, query: str, agent_id: str = "contextcon",
+                      limit: int = 5) -> dict:
+        cid = self.ensure_conversation()
+        return self._call_tool("memory_search", {
+            "query": query, "conversation_id": cid,
+            "agent_id": agent_id, "limit": limit})

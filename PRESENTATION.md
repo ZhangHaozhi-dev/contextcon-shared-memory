@@ -28,7 +28,7 @@ do not round them into claims they are not (synthetic, offline).
 5. **Use of Meko** (30%) — datapack as the shared layer other agents
    connect to; REST adapter implemented + tested (health, datapack
    CRUD, promote, ensure-or-create); free-tier 402 = hard stop;
-   MCP memory add/search is the next wiring step (say so plainly).
+   MCP memory add/search is wired and live-verified (2026-12-19 probe).
 6. **Live demo** — `python3 demo.py`: rumour loses, rejection logged,
    reviewer recalls with provenance. Then `docs/index.html` static
    port (same semantics, clickable) if screen-sharing a browser.
@@ -60,7 +60,7 @@ Record terminal at large font; pre-run each command once off-camera.
 | 1:00–2:00 | Terminal: `python3 demo.py` | "Three agents, one memory. The researcher writes the deadline from the official rules page, confidence 0.95. The planner writes a different deadline from memory of a tweet, 0.40. Watch the conflict record: kept existing, 0.4 is less than 0.95. The rumour lost — and the rejection itself is on record. The reviewer then recalls 'deadline budget' and gets facts with their sources attached. Two other strategies ship alongside: latest-writer-wins for fast-moving facts, and a manual queue for facts a human must adjudicate. And when two agents independently write the same value, that's corroboration, recorded as agreement — not a conflict." [现场演示冲突合并] |
 | 2:00–2:40 | Terminal: `python3 demo_meko.py` (+ `--live` only if rehearsed) | "Meko wiring: the adapter speaks the official Datapack REST API — health, datapack create-or-reuse, memory promotion. Offline by default; with a free-tier key it connects to the shared datapack other agents read from. No key, or free quota exhausted, and it degrades to local — it never falls through to a paid API." [Meko 接入与降级] |
 | 2:40–3:40 | BENCHMARK.md / slide 7–8 | "We measured it. One thousand true-versus-false collisions with noisy confidence and random write order: confidence merge is right 88.7% of the time; last-writer-wins and first-writer-wins are both coin flips, about 50%. Retrieval on 240 facts with distractors and mis-tagging: Hit-at-1 97.9%. Synonym queries drop to 8.3% — token overlap can't do semantics, and that's exactly what Meko search replaces. And retrieving top-5 instead of stuffing everything cuts context tokens by 97.9%. Note the setup is deliberately unkind: fifteen percent of the false writes are overconfident, ten percent of the true ones tentative. Eighty-eight point seven is what the policy earns under noisy confidence — and every one of those thousand decisions is in the audit log, with provenance complete on every winner." [真实指标，含短板] |
-| 3:40–4:10 | Slide 9 + tests terminal flash | "Zero cost by construction: pure standard library, 40 tests, a budget guard that hard-stops at quota with zero paid fallbacks, and an API key that is never printed or logged." [零成本与测试] |
+| 3:40–4:10 | Slide 9 + tests terminal flash | "Zero cost by construction: pure standard library, 42 tests, a budget guard that hard-stops at quota with zero paid fallbacks, and an API key that is never printed or logged." [零成本与测试] |
 | 4:10–4:30 | Slide 10 | "Next: Meko MCP semantic retrieval behind the same interface, and confidence calibration learned from the audit log. Shared memory shouldn't just remember everything — it should be able to explain itself. Thank you." [路线图收尾] |
 
 Timing check: ~430 narration words ≈ 3:20 at 130 wpm; the remaining
@@ -70,7 +70,23 @@ narration first, never the benchmark honesty sentence.
 
 ## Recording checklist
 
-- [ ] Rehearse once end-to-end with a timer; confirm <5:00 with buffer.
+- [x] Local subtitled cut rendered 2026-12-19: `contextcon-demo.mp4`
+      4:30.4 / 1280x720, burned English subtitles + `.srt`, NO voice-over
+      (no offline TTS on this machine), programmatically rendered
+      slides/terminal (not a screen recording; demo output verbatim).
+      Evidence: `evidence/video-local-20261219.md`. Published
+      2026-12-19: https://youtu.be/blPCY9Lq8-g
+      (evidence/video-published-20261219.md).
+- [x] Voiced cut rendered 2026-12-19: `contextcon-demo-voiced.mp4`
+      4:30.4 / 1280x720, burned English subtitles + synthesized
+      voice-over (ffmpeg flite `slt`, offline, zero cost; disclosed
+      in footer/metadata). Evidence: `evidence/video-voiced-20261219.md`.
+      Published public 2026-12-19: https://youtu.be/vwM5r0SBsq8
+      (evidence/video-voiced-published-20261219.md); this voiced
+      link replaces the silent cut's link in SUBMISSION.md and is
+      the one to paste into the submission form.
+- [ ] Rehearse once end-to-end with a timer; confirm <5:00 with buffer
+      (only if re-recording with voice-over).
 - [ ] Terminal font ≥16 pt, window maximised, notifications off.
 - [ ] No secrets on screen: never `cat .secrets/...`, never show env;
       `demo_meko.py` prints only "key configured: True/False".
@@ -78,8 +94,10 @@ narration first, never the benchmark honesty sentence.
       same day; otherwise show offline mode and say why (free-tier
       quota discipline is part of the story, not an apology).
 - [ ] Commands pre-typed in history / a scratch file for one-key recall.
-- [ ] Upload unlisted/public per submission rules; paste link + repo
-      link into the submission form; keep a local copy of the video.
+- [x] Uploaded public 2026-12-19 (voiced cut, current submission
+      link): https://youtu.be/vwM5r0SBsq8 ; paste this link + repo
+      link into the submission form; local copy kept. Silent cut
+      https://youtu.be/blPCY9Lq8-g is history only.
 - [ ] Fallback if live demo breaks: `docs/index.html` static port runs
       the identical scenario in a browser, no server needed.
 
@@ -92,5 +110,5 @@ narration first, never the benchmark honesty sentence.
 - Online demo deployed: GitHub Pages from `docs/` at
   https://zhanghaozhi-dev.github.io/contextcon-shared-memory/
   (verified live 2026-12-18; zero-cost options audit in DEPLOY.md).
-- MCP memory add/search not wired yet — do not claim it in the video
+- MCP memory add/search wired 2026-12-19 — claim only the probe-verified add/search, not auto-sync
   beyond "next step".

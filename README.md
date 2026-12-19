@@ -22,7 +22,7 @@ to run.
 ```bash
 python3 demo.py                          # three agents, one conflict, provenance
 python3 demo_meko.py                     # Meko wiring, offline by default
-python3 -m unittest discover -s tests -v # 40 tests
+python3 -m unittest discover -s tests -v # 42 tests
 python3 benchmark.py                     # seeded metrics (~15 s, see BENCHMARK.md)
 ```
 
@@ -119,10 +119,12 @@ semantic search (MCP) is for.
   `MekoQuotaError` — stop, never pay.
 - Live check (optional, needs a free Meko key):
   `python3 demo_meko.py --live` — health + ensure datapack.
-- **Not yet wired:** memory add/search over the Meko MCP endpoint and
-  datapack sync of local writes. REST covers the shared datapack layer
-  today; MCP semantic retrieval is the next step and the reason the
-  synonym benchmark above exists.
+- **MCP wired (live-verified 2026-12-19):** `MekoMCPClient` speaks
+  streamable-HTTP JSON-RPC to `https://mcp.mekodata.ai/mcp`
+  (initialize → tools/list, 49 tools → conversation_create →
+  memory_add → memory_search; probe memory added and retrieved with
+  score, free tier, no card). Local writes are not yet auto-synced to
+  the datapack; MCP add/search is callable today.
 
 ## Repository layout
 
@@ -135,7 +137,7 @@ demo.py                  three-agent conflict demo
 demo_meko.py             Meko wiring demo (offline default, --live to call Meko)
 benchmark.py             seeded metrics; --write regenerates BENCHMARK.md
 docs/index.html          static interactive demo (GitHub-Pages-ready, see DEPLOY.md)
-tests/                   40 unittest cases (store, Meko adapter, benchmark pieces)
+tests/                   42 unittest cases (store, Meko adapter, benchmark pieces)
 PRESENTATION.md          slide outline + <5-minute demo-video script
 DEPLOY.md                zero-cost online-demo hosting verification
 ```
@@ -151,7 +153,7 @@ DEPLOY.md                zero-cost online-demo hosting verification
 - Confidence is self-reported by agents; calibrating it per source
   (learning which agents/sources to trust from merge outcomes) is the
   natural next layer — the audit log already records the training data.
-- MCP memory add/search + write-sync to the datapack; decision-trace
+- Write-sync of local writes to the datapack (MCP add/search wired); decision-trace
   export from the audit log.
 
 ## 中文摘要

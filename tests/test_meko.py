@@ -131,3 +131,43 @@ class TestDegradeAndRedact(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestMekoMCPOffline(unittest.TestCase):
+    def _fake(self, calls):
+        import json as _json
+        def transport(method, url, headers, body, timeout):
+            payload = _json.loads(body)
+            calls.append(payload["method"])
+            if payload["method"] == "initialize":
+                result = {"serverInfo": {"name": "Meko MCP"}}
+            elif payload["method"] == "tools/list":
+                result = {"tools": [{"name": "memory_add"},
+                                    {"name": "memory_search"}]}
+            else:
+                name = payload["params"]["name"]
+                if name == "conversation_create":
+                    result = {"structuredContent": {"conversation_id": "c1"}}
+                elif name == "memory_add":
+                    result = {"structuredContent": {"results": [{"id": "m1"}]}}
+                else:
+                    result = {"structuredContent": {"results": [{"id": "m1", "score": 0.9}]}}
+            return 200, ("event: message\ndata: " + _json.dumps(
+                {"jsonrpc": "2.0", "id": payload["id"], "result": result})).encode()
+        return transport
+
+    def test_mcp_flow_offline(self):
+        from shared_memory.meko import MekoMCPClient
+        calls = []
+        c = MekoMCPClient(api_key=FAKE_KEY, transport=self._fake(calls))
+        self.assertEqual(c.connect()["name"], "Meko MCP")
+        self.assertIn("memory_add", c.list_tools())
+        self.assertEqual(c.memory_add("hello")["results"][0]["id"], "m1")
+        self.assertEqual(c.memory_search("hello")["results"][0]["score"], 0.9)
+        self.assertEqual(c.conversation_id, "c1")
+
+    def test_mcp_no_key_unavailable(self):
+        from shared_memory.meko import MekoMCPClient, MekoUnavailable
+        c = MekoMCPClient(api_key="")
+        with self.assertRaises(MekoUnavailable):
+            c.connect()
