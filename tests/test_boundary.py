@@ -18,6 +18,18 @@ class TestQueueResolveStale(unittest.TestCase):
         kept = m.resolve("k", accept_incoming=False)
         self.assertEqual(kept.value, "v2")  # not the stale v1
         self.assertEqual(m.get("k").value, "v2")
+        # Regression (2026-12-19 recheck4): generator tags were exhausted
+        # by validation and silently stored as ().
+        e = SharedMemory().write("g", "v", agent="a", source="s",
+                                 tags=(t for t in ["x", "y"]))
+        self.assertEqual(e.tags, ("x", "y"))
+        with self.assertRaises(ValueError):
+            SharedMemory().write("g", "v", agent="a", source="s", tags=5)
+        # Tie confidence: newer write wins (mine M1 pin).
+        tm = SharedMemory()
+        tm.write("k", "old", agent="a", source="s", confidence=0.5)
+        tm.write("k", "new", agent="b", source="s", confidence=0.5)
+        self.assertEqual(tm.get("k").value, "new")
 
     def test_second_accept_rebases_version_chain(self):
         m = SharedMemory("queue")
@@ -56,7 +68,7 @@ class TestMekoBoundary(unittest.TestCase):
             calls.append((method, url, body))
             return status, json.dumps(payload).encode()
 
-        return MekoClient(api_key="test-key", transport=transport), calls
+        return MekoClient(api_key="test", transport=transport), calls
 
     def test_ensure_skips_non_dict_items(self):
         client, calls = self._client({"data": {"items": ["oops", 42, None]}})

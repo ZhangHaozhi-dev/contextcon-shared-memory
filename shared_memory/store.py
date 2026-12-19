@@ -83,10 +83,14 @@ class SharedMemory:
                 or not isinstance(confidence, (int, float)) \
                 or not 0.0 <= confidence <= 1.0:
             raise ValueError("confidence must be a number in [0, 1]")
-        if isinstance(tags, str) or not all(
-                isinstance(t, str) for t in tags):
+        if isinstance(tags, str):
             raise ValueError("tags must be a tuple/list of strings")
-        tags = tuple(tags)
+        try:
+            tags = tuple(tags)  # materialise first: generators must not
+        except TypeError:       # be exhausted by validation then lost
+            raise ValueError("tags must be a tuple/list of strings")
+        if not all(isinstance(t, str) for t in tags):
+            raise ValueError("tags must be a tuple/list of strings")
         entry = MemoryEntry(
             id=next(self._ids), key=key, value=value, agent=agent,
             source=source, confidence=confidence, ts=time.time(), tags=tags,

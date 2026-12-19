@@ -29,7 +29,7 @@ an explicit strategy instead of silently overwriting, and every decision
   https://github.com/ZhangHaozhi-dev/contextcon-shared-memory
 - Live demo (static port, no key, no cost):
   https://zhanghaozhi-dev.github.io/contextcon-shared-memory/
-- Demo video (<5 min): `[TODO: 录制后填链接，脚本见 PRESENTATION.md]`
+- Demo video (<5 min): 未录制（脚本见 PRESENTATION.md；录制后填链接，提交前必填）
 
 ## Description（可直接粘贴，提交前按表单字数限制裁剪）
 
@@ -54,7 +54,7 @@ memory promotion, ensure-datapack reuse-or-create) with bearer auth +
 mandatory User-Agent, tested offline against a fake transport (auth
 headers, HTTP 402 free-tier ceiling → hard stop, error messages that
 never leak the key, URL-quoted ids, degrade-to-local on any failure).
-`[TODO: MCP memory add/search 接通后补：语义检索实测、datapack 同步
+`未接通：MCP memory add/search 接通后补语义检索实测、datapack 同步
 证据；未接通前不得写成已完成——当前状态见 README "Not yet wired"]`
 
 Measured (seeded, synthetic, offline, reproducible with
@@ -68,7 +68,7 @@ Hit@1 8.3% — the token-overlap limit Meko semantic search closes,
 reported not hidden; context tokens per query ~5,958 → ~127 (−97.9%).
 
 Zero cost: pure Python standard library, no install, no network and no
-API key needed to run the demo, tests (40) or benchmark; the Meko key
+API key needed to run the demo, 40 tests or benchmark; the Meko key
 (if present) is read from env/0600 file, never printed or logged, and
 the free-tier ceiling stops work instead of paying.
 

@@ -18,6 +18,8 @@ class LocalStubModel:
     name = "local-stub"
 
     def complete(self, prompt: str, *, max_tokens: int = 128) -> str:
+        if not isinstance(prompt, str):
+            raise ValueError("prompt must be a string")
         if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) \
                 or max_tokens <= 0:
             raise ValueError("max_tokens must be a positive int")
