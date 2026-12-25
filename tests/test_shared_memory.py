@@ -148,6 +148,23 @@ class TestBoundary(unittest.TestCase):
             g.complete("hi", max_tokens=-5)
         with self.assertRaises(ValueError):
             LocalStubModel().complete("hi", max_tokens=0)
+        # Non-str prompt: ValueError (not TypeError from len()), no charge.
+        for bad in (123, None, b"hi"):
+            with self.assertRaises(ValueError):
+                g.complete(bad)
+        self.assertEqual(g.used, 0)
+        # Returned audit/conflict records are copies: tampering with
+        # them must not rewrite history or resurrect a resolved queue.
+        m = SharedMemory("queue")
+        m.write("k", "v1", agent="a", source="s")
+        m.write("k", "v2", agent="b", source="s")
+        m.resolve("k", accept_incoming=True)
+        m.audit_log()[0]["op"] = "tampered"
+        m.conflicts()[0].resolution = "queued"
+        self.assertEqual(m.audit_log()[0]["op"], "write")
+        self.assertEqual(m.conflicts()[0].resolution, "resolved_accepted")
+        with self.assertRaises(KeyError):
+            m.resolve("k", accept_incoming=True)
 
 
 if __name__ == "__main__":

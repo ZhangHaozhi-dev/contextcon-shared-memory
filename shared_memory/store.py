@@ -10,7 +10,7 @@ from __future__ import annotations
 import itertools
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 
 @dataclass
@@ -36,6 +36,12 @@ class Conflict:
     reason: str
 
 
+def _copy(entry: MemoryEntry) -> MemoryEntry:
+    """Defensive copy: internal entries never escape, so callers cannot
+    rewrite stored facts/confidence without an audit record."""
+    return replace(entry)
+
+
 def _tokens(text: str) -> set[str]:
     """Word tokens plus CJK unigrams/bigrams: a Chinese fact like
     截止日期一月 must match the query 截止 without a segmenter.
@@ -44,7 +50,7 @@ def _tokens(text: str) -> set[str]:
     out = set(re.findall(r"[^\W_]+", text))
     if text.isascii():
         return out  # fast path: benchmark corpus stays at full speed
-    for run in re.findall(r"[\u4e00-\u9fff\u3040-\u30ff]+", text):
+    for run in re.findall(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7a3]+", text):
         out.update(run)
         out.update(run[i:i + 2] for i in range(len(run) - 1))
     return out
@@ -83,7 +89,7 @@ class SharedMemory:
                 or not isinstance(confidence, (int, float)) \
                 or not 0.0 <= confidence <= 1.0:
             raise ValueError("confidence must be a number in [0, 1]")
-        if isinstance(tags, str):
+        if isinstance(tags, (str, bytes, dict)):
             raise ValueError("tags must be a tuple/list of strings")
         try:
             tags = tuple(tags)  # materialise first: generators must not
@@ -91,23 +97,39 @@ class SharedMemory:
             raise ValueError("tags must be a tuple/list of strings")
         if not all(isinstance(t, str) for t in tags):
             raise ValueError("tags must be a tuple/list of strings")
+        # Normalise identity fields: " deadline " and "deadline" are
+        # the same fact, not two keys with split provenance. Tags:
+        # strip, drop empties, dedupe (order preserved).
+        key, agent, source = key.strip(), agent.strip(), source.strip()
+        value = value.strip()  # " hello " corroborates "hello", not a conflict
+        tags = tuple(dict.fromkeys(
+            t.strip() for t in tags if t.strip()))
         entry = MemoryEntry(
             id=next(self._ids), key=key, value=value, agent=agent,
             source=source, confidence=confidence, ts=time.time(), tags=tags,
         )
         existing = self._current.get(key)
         if existing is None or existing.value == value:
-            if existing is not None:  # corroboration: keep, bump nothing
+            if existing is not None:  # corroboration: same fact, new witness
+                # A higher-confidence witness (e.g. official source)
+                # must raise the stored confidence, or a later
+                # mid-confidence write would overwrite a corroborated
+                # fact. Tags merge so the witness's labels are searchable.
+                if confidence > existing.confidence:
+                    existing.confidence = confidence
+                if tags:
+                    existing.tags = tuple(dict.fromkeys(
+                        (*existing.tags, *tags)))
                 self._audit.append({"op": "corroborate", "key": key,
                                     "agent": agent, "source": source,
                                     "confidence": confidence,
                                     "entry": existing.id})
-                return existing
+                return _copy(existing)
             self._current[key] = entry
             self._history.append(entry)
             self._audit.append({"op": "write", "key": key, "agent": agent,
                                 "entry": entry.id})
-            return entry
+            return _copy(entry)
 
         # Conflict: same key, different value.
         entry.version = existing.version + 1
@@ -117,7 +139,7 @@ class SharedMemory:
                                             "manual resolution required"))
             self._audit.append({"op": "conflict_queued", "key": key,
                                 "agent": agent, "entry": entry.id})
-            return existing
+            return _copy(existing)
         incoming_wins = (
             self.merge_strategy == "latest"
             or entry.confidence >= existing.confidence
@@ -130,16 +152,22 @@ class SharedMemory:
                 f"{self.merge_strategy}: {entry.confidence} vs {existing.confidence}"))
             self._audit.append({"op": "conflict_accepted", "key": key,
                                 "agent": agent, "entry": entry.id})
-            return entry
+            return _copy(entry)
         self._conflicts.append(Conflict(
             key, existing, entry, "kept_existing",
             f"confidence {entry.confidence} < {existing.confidence}"))
         self._audit.append({"op": "conflict_rejected", "key": key,
                             "agent": agent, "entry": entry.id})
-        return existing
+        return _copy(existing)
 
     def resolve(self, key: str, *, accept_incoming: bool) -> MemoryEntry:
         """Manually resolve the oldest queued conflict for key."""
+        if not isinstance(key, str):
+            raise ValueError("key must be a string")
+        key = key.strip()
+        if not isinstance(accept_incoming, bool):
+            # A truthy string like "no" must not silently accept.
+            raise ValueError("accept_incoming must be a bool")
         for c in self._conflicts:
             if c.key == key and c.resolution == "queued":
                 # Keep the conflict record (audit trail); just mark it
@@ -153,17 +181,20 @@ class SharedMemory:
                     self._history.append(c.incoming)
                     self._audit.append({"op": "resolve_accept", "key": key,
                                         "entry": c.incoming.id})
-                    return c.incoming
+                    return _copy(c.incoming)
                 c.resolution = "resolved_kept"
                 current = self._current.get(key, c.existing)
                 self._audit.append({"op": "resolve_keep", "key": key,
                                     "entry": current.id})
-                return current  # an earlier resolve may have moved it
+                return _copy(current)  # earlier resolve may have moved it
         raise KeyError(f"no queued conflict for {key!r}")
 
     # ---- read path ------------------------------------------------------
     def get(self, key: str) -> MemoryEntry | None:
-        return self._current.get(key)
+        if not isinstance(key, str):
+            raise ValueError("key must be a string")
+        entry = self._current.get(key.strip())
+        return _copy(entry) if entry is not None else None
 
     def search(self, query: str, *, limit: int = 5) -> list[MemoryEntry]:
         """Field-weighted token retrieval, confidence-weighted.
@@ -187,18 +218,27 @@ class SharedMemory:
             if overlap:
                 scored.append((overlap * (0.5 + e.confidence), e))
         scored.sort(key=lambda t: (-t[0], -t[1].ts))
-        return [e for _, e in scored[:limit]]
+        return [_copy(e) for _, e in scored[:limit]]
 
     # ---- provenance / introspection ------------------------------------
     def provenance(self, key: str) -> list[MemoryEntry]:
         """Full version chain for a key, oldest first."""
-        return [e for e in self._history if e.key == key]
+        if not isinstance(key, str):
+            raise ValueError("key must be a string")
+        return [_copy(e) for e in self._history
+                if e.key == key.strip()]
 
     def conflicts(self) -> list[Conflict]:
-        return list(self._conflicts)
+        # Defensive copies: callers must not rewrite resolution state
+        # (e.g. flip a resolved conflict back to "queued" to re-resolve).
+        return [replace(c, existing=_copy(c.existing),
+                        incoming=_copy(c.incoming))
+                for c in self._conflicts]
 
     def audit_log(self) -> list[dict]:
-        return list(self._audit)
+        # Defensive copies: the audit trail is the product's claim, so
+        # mutating a returned record must not rewrite history.
+        return [dict(a) for a in self._audit]
 
     def snapshot(self) -> dict[str, str]:
         return {k: e.value for k, e in sorted(self._current.items())}

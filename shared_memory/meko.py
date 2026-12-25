@@ -14,6 +14,7 @@ that surfaces as MekoQuotaError so callers stop instead of paying.
 from __future__ import annotations
 
 import json
+import math
 import os
 import urllib.error
 import urllib.parse
@@ -39,15 +40,106 @@ class MekoError(RuntimeError):
         self.status, self.code = status, code
 
 
-def load_api_key(secret_file: Path = _SECRET_FILE) -> str | None:
-    env = os.environ.get("MEKO_API_KEY", "").strip()
+def _usable_key(key: str) -> str | None:
+    """A key with internal whitespace (e.g. a newline pasted into the
+    env var / secret file) is not a credential: sending it would put
+    a raw newline in the Authorization header. Treat as no key."""
+    key = key.strip().lstrip("\ufeff").strip()
+    if not key or any(ch.isspace() for ch in key):
+        return None
+    return key
+
+
+def load_api_key(secret_file=_SECRET_FILE) -> str | None:
+    env = _usable_key(os.environ.get("MEKO_API_KEY", ""))
     if env:
         return env
+    if not isinstance(secret_file, (str, Path)):
+        raise ValueError("secret_file must be a path")
     try:
-        key = secret_file.read_text().strip()
+        # utf-8-sig: a BOM saved by an editor is not part of the key;
+        # sending it would corrupt the Authorization header.
+        return _usable_key(Path(secret_file).read_text(
+            encoding="utf-8-sig"))
     except OSError:
         return None
-    return key or None
+
+
+def _clean_key(api_key: str | None) -> str | None:
+    """Normalise an explicitly passed key. A non-string key would crash
+    the redaction paths (str.replace / `in`) exactly when an error is
+    being reported; a whitespace-only key is no key, not a credential."""
+    if api_key is None:
+        return load_api_key()
+    if not isinstance(api_key, str):
+        raise ValueError("api_key must be a string")
+    if api_key.strip() and _usable_key(api_key) is None:
+        raise ValueError("api_key must not contain whitespace")
+    return _usable_key(api_key)
+
+
+def _clean_url(url, label: str) -> str:
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError(f"{label} must be a non-empty string")
+    url = url.strip()
+    # Whitespace/control inside the URL (e.g. a pasted newline) and
+    # non-http(s) schemes are not endpoints; userinfo credentials in
+    # the URL would leak into any log/error that prints it.
+    parsed = urllib.parse.urlparse(url)
+    if any(ch.isspace() or ord(ch) < 0x20 for ch in url) \
+            or parsed.scheme not in ("http", "https") \
+            or not parsed.netloc or parsed.username or parsed.password:
+        raise ValueError(f"{label} must be an http(s) URL without "
+                         "whitespace or embedded credentials")
+    return url.rstrip("/")
+
+
+def _clean_timeout(timeout) -> float:
+    if isinstance(timeout, bool) \
+            or not isinstance(timeout, (int, float)) \
+            or not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("timeout must be a positive finite number")
+    return float(timeout)
+
+
+def _clean_transport(transport):
+    if transport is not None and not callable(transport):
+        raise ValueError("transport must be callable")
+    return transport or _urllib_transport
+
+
+def _transport_result(result) -> tuple[int, bytes | str]:
+    """Validate a transport return. A malformed (status, body) pair
+    must surface as an honest MekoError, not crash callers with
+    TypeError/ValueError from unpacking or status comparison --
+    connect()'s degrade-never-crash contract depends on it."""
+    try:
+        status, raw = result
+    except (TypeError, ValueError):
+        raise MekoError(0, "MALFORMED",
+                        "transport did not return (status, body)")
+    if isinstance(status, bool) or not isinstance(status, int) \
+            or not (200 <= status <= 299 or 400 <= status <= 599):
+        # 0/-1/1xx/3xx from a transport is not a final HTTP response;
+        # treating it as success faked a Meko connection in connect().
+        raise MekoError(0, "MALFORMED",
+                        "transport status was not a final HTTP status")
+    if raw is None:
+        raw = b""
+    if not isinstance(raw, (bytes, bytearray, str)):
+        raise MekoError(0, "MALFORMED", "transport body was not bytes/str")
+    return status, raw
+
+
+def _clean_id(value) -> str | None:
+    """Normalise a server-returned id. Ints are plausible ids; a
+    dict/list/blank string is not -- str()-ing it would invent a
+    bogus id and fake a successful connection."""
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    return None
 
 
 def _urllib_transport(method: str, url: str, headers: dict,
@@ -66,10 +158,10 @@ class MekoClient:
     def __init__(self, api_key: str | None = None, *,
                  base_url: str = BASE_URL, transport=None,
                  timeout: float = 15.0) -> None:
-        self._key = api_key if api_key is not None else load_api_key()
-        self.base_url = base_url.rstrip("/")
-        self._transport = transport or _urllib_transport
-        self.timeout = timeout
+        self._key = _clean_key(api_key)
+        self.base_url = _clean_url(base_url, "base_url")
+        self._transport = _clean_transport(transport)
+        self.timeout = _clean_timeout(timeout)
 
     @property
     def available(self) -> bool:
@@ -87,23 +179,42 @@ class MekoClient:
         if payload is not None:
             body = json.dumps(payload).encode()
             headers["Content-Type"] = "application/json"
-        status, raw = self._transport(
-            method, self.base_url + path, headers, body, self.timeout)
+        status, raw = _transport_result(self._transport(
+            method, self.base_url + path, headers, body, self.timeout))
         try:
             data = json.loads(raw) if raw else {}
         except (ValueError, TypeError):
-            data = {}
-        if status == 402:
-            err = data.get("error", {}) if isinstance(data, dict) else {}
-            raise MekoQuotaError(
-                f"free-tier ceiling ({err.get('code', '402')}); stopping, not paying")
+            data = None
+        if status < 400 and not isinstance(data, dict):
+            # A 200 with an HTML/garbage/scalar body is not success:
+            # returning {} faked health/list results and made
+            # ensure_datapack fall through to a duplicate create.
+            raise MekoError(status, "MALFORMED",
+                            "Meko response was not a JSON object")
         if status >= 400:
-            err = data.get("error", {}) if isinstance(data, dict) else {}
-            message = str(err.get("message", "request failed"))
-            if self._key and self._key in message:
-                # A server echoing the key back must not leak it into logs.
-                message = message.replace(self._key, "[redacted]")
-            raise MekoError(status, err.get("code", "UNKNOWN"), message)
+            # Error payloads are server-controlled: "error" may be a
+            # bare string, not a dict -- normalise instead of crashing.
+            raw_err = data.get("error", {}) if isinstance(data, dict) else {}
+            err = raw_err if isinstance(raw_err, dict) else (
+                {"message": str(raw_err)} if raw_err else {})
+            # A server echoing the key back must not leak it into logs --
+            # in the code field just as much as in the message.
+            def _redact(text: str) -> str:
+                return (text.replace(self._key, "[redacted]")
+                        if self._key else text)
+            if status == 402:
+                raise MekoQuotaError(
+                    f"free-tier ceiling "
+                    f"({_redact(str(err.get('code', '402')))[:200]}); "
+                    "stopping, not paying")
+            # Server-controlled text: cap it like the MCP path, so a
+            # huge echo cannot flood logs (redaction runs first).
+            message = _redact(str(err.get("message",
+                                          "request failed")))[:200]
+            raise MekoError(status,
+                            _redact(str(err.get("code",
+                                                "UNKNOWN")))[:200],
+                            message)
         return data.get("data", data) if isinstance(data, dict) else data
 
     # -- official endpoints ----------------------------------------------
@@ -117,37 +228,67 @@ class MekoClient:
         limit = min(1000, max(1, limit))  # official range 1..1000
         return self._request("GET", f"/datapacks?limit={limit}")
 
-    def create_datapack(self, name: str, description: str = ""):
+    @staticmethod
+    def _validate_datapack(name: str, description: str) -> str:
         # Official validation: 3..60 chars, no HTML tag.
         if not isinstance(name, str) or not 3 <= len(name.strip()) <= 60 \
                 or "<" in name or ">" in name:
             raise ValueError("datapack name must be 3..60 chars, no HTML")
-        payload: dict = {"name": name.strip()}
+        if not isinstance(description, str):
+            raise ValueError("datapack description must be a string")
+        return name.strip()
+
+    def create_datapack(self, name: str, description: str = ""):
+        payload: dict = {"name": self._validate_datapack(name, description)}
         if description:
             payload["description"] = description
         return self._request("POST", "/datapacks", payload)
 
     def describe_datapack(self, datapack_id: str):
+        if not isinstance(datapack_id, str) or not datapack_id.strip():
+            raise ValueError("datapack_id must be a non-empty string")
         return self._request(
             "GET", "/datapacks/" + urllib.parse.quote(
-                str(datapack_id), safe=""))
+                datapack_id.strip(), safe=""))
 
     def promote_memories(self, datapack_id: str, memory_ids: list):
         """POST /promote-memories -- share private memories into the pack."""
+        if not isinstance(datapack_id, str) or not datapack_id.strip():
+            raise ValueError("datapack_id must be a non-empty string")
+        # A bare string would silently split into per-character ids.
+        if isinstance(memory_ids, str) \
+                or not isinstance(memory_ids, (list, tuple)) \
+                or not memory_ids \
+                or not all(isinstance(i, str) and i.strip()
+                           for i in memory_ids):
+            raise ValueError("memory_ids must be a non-empty list of id strings")
         return self._request("POST", "/promote-memories",
-                             {"datapack_id": datapack_id,
-                              "memory_ids": list(memory_ids)})
+                             {"datapack_id": datapack_id.strip(),
+                              "memory_ids": [i.strip()
+                                             for i in memory_ids]})
 
     def ensure_datapack(self, name: str, description: str = "") -> dict:
         """Return existing datapack with this name, else create it."""
-        listing = self.list_datapacks()
+        # Validate before listing: a padded name must match the pack
+        # create() would have made (else every call creates a dup),
+        # and an invalid name/description must not slip through just
+        # because a same-named pack already exists.
+        clean = self._validate_datapack(name, description)
+        listing = self.list_datapacks(limit=1000)  # max page: a pack
+        # beyond the first 100 must match, not duplicate-create
         items = listing.get("items", []) if isinstance(listing, dict) else listing
-        for item in items if isinstance(items, list) else []:
-            if isinstance(item, dict) and (
-                    item.get("datapack_name") == name
-                    or item.get("name") == name):
+        if not isinstance(items, list):
+            # A malformed listing is not "no packs": creating here
+            # would duplicate a pack we failed to see.
+            raise MekoError(200, "MALFORMED",
+                            "datapack listing items was not a list")
+        for item in items:
+            if isinstance(item, dict) and any(
+                    isinstance(item.get(f), str)
+                    and item[f].strip() == clean
+                    for f in ("datapack_name", "name")):
                 return item
-        return self.create_datapack(name, description)
+        return self.create_datapack(clean, description)
 
 
 class MekoBackedMemory:
@@ -158,6 +299,12 @@ class MekoBackedMemory:
 
     def __init__(self, memory, client: MekoClient | None = None,
                  datapack_name: str = "contextcon-shared-memory") -> None:
+        if not callable(getattr(memory, "snapshot", None)):
+            raise ValueError("memory must provide snapshot()")
+        if client is not None and not (
+                callable(getattr(client, "ensure_datapack", None))
+                and callable(getattr(client, "describe_datapack", None))):
+            raise ValueError("client must provide ensure/describe_datapack()")
         self.memory = memory
         self.client = client or MekoClient()
         self.datapack_name = datapack_name
@@ -167,31 +314,49 @@ class MekoBackedMemory:
         self.mode = "local-stub"
 
     def connect(self) -> str:
-        if not self.client.available:
-            self.mode = "local-stub"
-            return self.mode
         try:
+            if not self.client.available:
+                self.mode = "local-stub"
+                self.datapack_id = None
+                return self.mode
             pack = self.client.ensure_datapack(
                 self.datapack_name,
                 "ContextCon multi-agent shared memory (provenance + conflict merge)")
-            self.datapack_id = pack.get("datapack_id") or pack.get("id")
-            self.mode = "meko"
-        except (MekoUnavailable, MekoQuotaError, MekoError, OSError):
-            # No key, quota ceiling, API error or network down: degrade
+            # Only a usable id counts as connected: a dict/list/blank
+            # id would fake "meko" here and crash status() later.
+            self.datapack_id = _clean_id(
+                pack.get("datapack_id") or pack.get("id")
+                if isinstance(pack, dict) else None)
+            # A malformed/id-less pack is not a connection: stay honest.
+            self.mode = "meko" if self.datapack_id else "local-stub"
+        except Exception:
+            # No key, quota ceiling, API error, network down (incl.
+            # http.client errors, which are not OSError), an invalid
+            # datapack_name, or a client missing available(): degrade
             # to local and say so; never crash, never pay.
             self.mode = "local-stub"
             self.datapack_id = None
         return self.mode
 
     def status(self) -> dict:
+        try:
+            local_keys = len(self.memory.snapshot())
+        except Exception:
+            local_keys = None
+        if self.mode == "meko" and not self.datapack_id:
+            self.mode = "local-stub"  # no pack id = not connected
         out = {"mode": self.mode, "datapack_id": self.datapack_id,
-               "local_keys": len(self.memory.snapshot())}
+               "local_keys": local_keys}
         if self.mode == "meko" and self.datapack_id:
             try:
                 info = self.client.describe_datapack(self.datapack_id)
-            except (MekoUnavailable, MekoQuotaError, MekoError, OSError):
+            except Exception:
                 out["mode"] = self.mode = "local-stub"
                 out["meko_error"] = "describe failed; degraded to local"
+                return out
+            if not isinstance(info, dict):
+                out["mode"] = self.mode = "local-stub"
+                out["meko_error"] = "describe malformed; degraded to local"
                 return out
             out["meko_memory_count"] = info.get("memory_count")
             out["meko_collective_memory_count"] = info.get(
@@ -214,10 +379,10 @@ class MekoMCPClient:
     def __init__(self, api_key: str | None = None, *,
                  url: str = MCP_URL, transport=None,
                  timeout: float = 30.0) -> None:
-        self._key = api_key if api_key is not None else load_api_key()
-        self.url = url
-        self._transport = transport or _urllib_transport
-        self.timeout = timeout
+        self._key = _clean_key(api_key)
+        self.url = _clean_url(url, "url")
+        self._transport = _clean_transport(transport)
+        self.timeout = _clean_timeout(timeout)
         self._id = 0
         self.conversation_id: str | None = None
 
@@ -236,41 +401,88 @@ class MekoMCPClient:
                    "User-Agent": USER_AGENT,
                    "Content-Type": "application/json",
                    "Accept": "application/json, text/event-stream"}
-        status, raw = self._transport("POST", self.url, headers, body,
-                                      self.timeout)
-        text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+        status, raw = _transport_result(self._transport(
+            "POST", self.url, headers, body, self.timeout))
+        text = raw.decode("utf-8", "replace") \
+            if isinstance(raw, (bytes, bytearray)) else raw
         if self._key in text:
             text = text.replace(self._key, "[redacted]")
         if status == 402:
             raise MekoQuotaError("free-tier ceiling (402); stopping, not paying")
-        payload = None
+        payloads = []
         for line in text.splitlines():
             if line.startswith("data:"):
                 try:
-                    payload = json.loads(line[5:].strip())
+                    payloads.append(json.loads(line[5:].strip()))
                 except ValueError:
                     pass
-        if payload is None:
+        if not payloads:
             try:
-                payload = json.loads(text)
+                payloads = [json.loads(text)]
             except ValueError:
+                # Empty/garbage body is not a JSON-RPC response;
+                # returning {} would pretend the call succeeded.
+                raise MekoError(status, "MALFORMED",
+                                "MCP response was not JSON")
+        # A notification (method, no result/error) is not the response,
+        # whether it arrives instead of or after it; a response for a
+        # different request id is not ours either. Id-less envelopes
+        # are accepted (some servers omit it), wrong-id are not.
+        candidates = [p for p in payloads if isinstance(p, dict)
+                      and ("result" in p or "error" in p)]
+        payload = next((p for p in candidates
+                        if p.get("id") == self._id), None)
+        if payload is None:
+            payload = next((p for p in candidates
+                            if p.get("id") is None), None)
+        if payload is None:
+            if status >= 400:
                 payload = {}
+            elif candidates or not any(isinstance(p, dict)
+                                       for p in payloads):
+                raise MekoError(status, "MALFORMED",
+                                "MCP response was not a JSON-RPC "
+                                "response to this request")
+            else:
+                raise MekoError(status, "MALFORMED",
+                                "MCP response had no result")
         if status >= 400 or (isinstance(payload, dict) and payload.get("error")):
-            err = payload.get("error", {}) if isinstance(payload, dict) else {}
+            # Server-controlled: "error" may be a bare string, not a dict.
+            raw_err = payload.get("error", {}) if isinstance(payload, dict) else {}
+            err = raw_err if isinstance(raw_err, dict) else (
+                {"message": str(raw_err)} if raw_err else {})
             raise MekoError(status, str(err.get("code", "MCP")),
                             str(err.get("message", "MCP call failed"))[:200])
-        return payload.get("result", {}) if isinstance(payload, dict) else {}
+        if not isinstance(payload, dict):
+            # A list/scalar body is not a JSON-RPC response; reporting
+            # {} would pretend the call succeeded with no result.
+            raise MekoError(status, "MALFORMED",
+                            "MCP response was not an object")
+        result = payload["result"]
+        if not isinstance(result, dict):
+            # Malformed result: fail honestly instead of crashing callers
+            # with AttributeError or pretending the call succeeded.
+            raise MekoError(status, "MALFORMED",
+                            "MCP result was not an object")
+        return result
 
     def connect(self) -> dict:
         result = self._rpc("initialize", {
             "protocolVersion": "2025-03-26", "capabilities": {},
             "clientInfo": {"name": "contextcon-shared-memory",
                            "version": "0.1"}})
-        return result.get("serverInfo", {})
+        info = result.get("serverInfo", {})
+        return info if isinstance(info, dict) else {}
 
     def list_tools(self) -> list:
-        return [t.get("name") for t in
-                self._rpc("tools/list").get("tools", [])]
+        tools = self._rpc("tools/list").get("tools")
+        if not isinstance(tools, list):
+            # Missing/non-list tools is a malformed response, not
+            # evidence the server has no tools.
+            raise MekoError(200, "MALFORMED",
+                            "tools/list result had no tools list")
+        return [t["name"] for t in tools
+                if isinstance(t, dict) and isinstance(t.get("name"), str)]
 
     def _call_tool(self, name: str, arguments: dict):
         result = self._rpc("tools/call",
@@ -280,35 +492,71 @@ class MekoMCPClient:
                             str(result.get("content"))[:200])
         structured = result.get("structuredContent")
         if structured is not None:
+            if not isinstance(structured, dict):
+                raise MekoError(200, "MALFORMED",
+                                "tool structuredContent was not an object")
             return structured
-        texts = [c.get("text", "") for c in result.get("content", [])
-                 if isinstance(c, dict)]
+        content = result.get("content", [])
+        texts = [c.get("text", "") for c in content
+                 if isinstance(c, dict) and isinstance(c.get("text"), str)] \
+            if isinstance(content, list) else []
         joined = "\n".join(texts)
+        if not joined.strip():
+            # An empty tool result carries no evidence the call did
+            # anything (e.g. memory_add stored nothing); reporting
+            # {"text": ""} would fake success.
+            raise MekoError(200, "MALFORMED",
+                            "tool result was empty")
         try:
-            return json.loads(joined)
+            parsed = json.loads(joined)
         except ValueError:
             return {"text": joined}
+        if not isinstance(parsed, dict):
+            raise MekoError(200, "MALFORMED",
+                            "tool text result was not an object")
+        return parsed
 
     def ensure_conversation(self) -> str:
+        # A preset id (restored state / caller assignment) must be a
+        # usable id string; junk would be sent verbatim to the server.
+        self.conversation_id = _clean_id(self.conversation_id)
         if not self.conversation_id:
             out = self._call_tool("conversation_create", {})
             cid = None
             if isinstance(out, dict):
-                cid = (out.get("conversation_id") or out.get("id")
-                       or (out.get("conversation") or {}).get("id"))
+                conv = out.get("conversation")
+                cid = _clean_id(
+                    out.get("conversation_id") or out.get("id")
+                    or (conv.get("id") if isinstance(conv, dict)
+                        else None))
             if not cid:
                 raise MekoError(200, "NO_CONVERSATION",
-                                "conversation_create returned no id")
-            self.conversation_id = str(cid)
+                                "conversation_create returned no usable id")
+            self.conversation_id = cid
         return self.conversation_id
 
+    @staticmethod
+    def _validate_agent_id(agent_id: str) -> str:
+        if not isinstance(agent_id, str) or not agent_id.strip():
+            raise ValueError("agent_id must be a non-empty string")
+        return agent_id.strip()
+
     def memory_add(self, text: str, agent_id: str = "contextcon") -> dict:
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("text must be a non-empty string")
+        agent_id = self._validate_agent_id(agent_id)
         cid = self.ensure_conversation()
         return self._call_tool("memory_add", {
             "text": text, "conversation_id": cid, "agent_id": agent_id})
 
     def memory_search(self, query: str, agent_id: str = "contextcon",
                       limit: int = 5) -> dict:
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("query must be a non-empty string")
+        agent_id = self._validate_agent_id(agent_id)
+        if not isinstance(limit, int) or isinstance(limit, bool) \
+                or limit <= 0:
+            raise ValueError("limit must be a positive int")
         cid = self.ensure_conversation()
         return self._call_tool("memory_search", {
             "query": query, "conversation_id": cid,

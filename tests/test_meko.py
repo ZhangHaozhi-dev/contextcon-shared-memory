@@ -127,6 +127,14 @@ class TestDegradeAndRedact(unittest.TestCase):
         with self.assertRaises(MekoError) as ctx:
             MekoClient(api_key=FAKE_KEY, transport=t).list_datapacks()
         self.assertNotIn(FAKE_KEY, str(ctx.exception))
+        # Regression (2026-12-22 pipeline12): key echoed in the error
+        # *code* field (incl. the 402 quota path) leaked unredacted.
+        for status in (500, 402):
+            t = FakeTransport([(status, {"error": {
+                "code": FAKE_KEY, "message": "fail"}})])
+            with self.assertRaises(Exception) as ctx:
+                MekoClient(api_key=FAKE_KEY, transport=t).list_datapacks()
+            self.assertNotIn(FAKE_KEY, str(ctx.exception))
 
 
 if __name__ == "__main__":
@@ -165,6 +173,27 @@ class TestMekoMCPOffline(unittest.TestCase):
         self.assertEqual(c.memory_add("hello")["results"][0]["id"], "m1")
         self.assertEqual(c.memory_search("hello")["results"][0]["score"], 0.9)
         self.assertEqual(c.conversation_id, "c1")
+        # Regression (2026-12-22 pipeline12): malformed MCP payloads
+        # (bare-string error, non-object result, junk tools/conversation)
+        # crashed with AttributeError instead of MekoError/degrade.
+        import json as _json
+        from shared_memory.meko import MekoError as _ME
+
+        def fixed(payload):
+            return lambda *a: (200, _json.dumps(payload).encode())
+        with self.assertRaises(_ME):
+            MekoMCPClient(api_key=FAKE_KEY,
+                          transport=fixed({"error": "boom"})).connect()
+        with self.assertRaises(_ME):
+            MekoMCPClient(api_key=FAKE_KEY,
+                          transport=fixed({"result": [1]})).connect()
+        junk = MekoMCPClient(api_key=FAKE_KEY, transport=fixed(
+            {"result": {"tools": ["x", {"name": "memory_add"}]}}))
+        self.assertEqual(junk.list_tools(), ["memory_add"])
+        junk = MekoMCPClient(api_key=FAKE_KEY, transport=fixed(
+            {"result": {"structuredContent": {"conversation": "abc"}}}))
+        with self.assertRaises(_ME):
+            junk.ensure_conversation()
 
     def test_mcp_no_key_unavailable(self):
         from shared_memory.meko import MekoMCPClient, MekoUnavailable
