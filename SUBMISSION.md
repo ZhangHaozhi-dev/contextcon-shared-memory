@@ -70,7 +70,7 @@ Hit@1 8.3% — the token-overlap limit Meko semantic search closes,
 reported not hidden; context tokens per query ~5,958 → ~127 (−97.9%).
 
 Zero cost: pure Python standard library, no install, no network and no
-API key needed to run the demo, 42 tests or benchmark; the Meko key
+API key needed to run the demo, 53 tests or benchmark; the Meko key
 (if present) is read from env/0600 file, never printed or logged, and
 the free-tier ceiling stops work instead of paying.
 

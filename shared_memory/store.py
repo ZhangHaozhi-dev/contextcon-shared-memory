@@ -120,14 +120,15 @@ class SharedMemory:
                 if tags:
                     existing.tags = tuple(dict.fromkeys(
                         (*existing.tags, *tags)))
-                self._audit.append({"op": "corroborate", "key": key,
+                self._audit.append({"op": "corroborate", "ts": time.time(), "key": key,
                                     "agent": agent, "source": source,
                                     "confidence": confidence,
                                     "entry": existing.id})
                 return _copy(existing)
             self._current[key] = entry
             self._history.append(entry)
-            self._audit.append({"op": "write", "key": key, "agent": agent,
+            self._audit.append({"op": "write", "ts": time.time(), "key": key, "agent": agent, "source": source,
+                                "confidence": confidence,
                                 "entry": entry.id})
             return _copy(entry)
 
@@ -137,8 +138,8 @@ class SharedMemory:
         if self.merge_strategy == "queue":
             self._conflicts.append(Conflict(key, existing, entry, "queued",
                                             "manual resolution required"))
-            self._audit.append({"op": "conflict_queued", "key": key,
-                                "agent": agent, "entry": entry.id})
+            self._audit.append({"op": "conflict_queued", "ts": time.time(), "key": key,
+                                "agent": agent, "source": source, "confidence": confidence, "entry": entry.id})
             return _copy(existing)
         incoming_wins = (
             self.merge_strategy == "latest"
@@ -150,14 +151,14 @@ class SharedMemory:
             self._conflicts.append(Conflict(
                 key, existing, entry, "accepted_incoming",
                 f"{self.merge_strategy}: {entry.confidence} vs {existing.confidence}"))
-            self._audit.append({"op": "conflict_accepted", "key": key,
-                                "agent": agent, "entry": entry.id})
+            self._audit.append({"op": "conflict_accepted", "ts": time.time(), "key": key,
+                                "agent": agent, "source": source, "confidence": confidence, "entry": entry.id})
             return _copy(entry)
         self._conflicts.append(Conflict(
             key, existing, entry, "kept_existing",
             f"confidence {entry.confidence} < {existing.confidence}"))
-        self._audit.append({"op": "conflict_rejected", "key": key,
-                            "agent": agent, "entry": entry.id})
+        self._audit.append({"op": "conflict_rejected", "ts": time.time(), "key": key,
+                            "agent": agent, "source": source, "confidence": confidence, "entry": entry.id})
         return _copy(existing)
 
     def resolve(self, key: str, *, accept_incoming: bool) -> MemoryEntry:
@@ -179,12 +180,12 @@ class SharedMemory:
                     c.resolution = "resolved_accepted"
                     self._current[key] = c.incoming
                     self._history.append(c.incoming)
-                    self._audit.append({"op": "resolve_accept", "key": key,
+                    self._audit.append({"op": "resolve_accept", "ts": time.time(), "key": key,
                                         "entry": c.incoming.id})
                     return _copy(c.incoming)
                 c.resolution = "resolved_kept"
                 current = self._current.get(key, c.existing)
-                self._audit.append({"op": "resolve_keep", "key": key,
+                self._audit.append({"op": "resolve_keep", "ts": time.time(), "key": key,
                                     "entry": current.id})
                 return _copy(current)  # earlier resolve may have moved it
         raise KeyError(f"no queued conflict for {key!r}")
@@ -239,6 +240,77 @@ class SharedMemory:
         # Defensive copies: the audit trail is the product's claim, so
         # mutating a returned record must not rewrite history.
         return [dict(a) for a in self._audit]
+
+
+    def decision_trace(self, key: str | None = None) -> list[dict]:
+        """Export audit+conflicts+provenance as decision records.
+
+        Each record answers: what is believed after this event, who
+        wrote it, who it challenged, and why the merge decided so.
+        sync_status here is local-only; MekoBackedMemory overrides it
+        with the real write-through outcome.
+        """
+        if key is not None:
+            if not isinstance(key, str):
+                raise ValueError("key must be a string")
+            key = key.strip()
+        by_id = {e.id: e for e in self._history}
+        for c in self._conflicts:
+            by_id.setdefault(c.incoming.id, c.incoming)
+            by_id.setdefault(c.existing.id, c.existing)
+        conflict_by_incoming = {c.incoming.id: c for c in self._conflicts}
+        out = []
+        for seq, a in enumerate(self._audit, 1):
+            if key is not None and a["key"] != key:
+                continue
+            entry = by_id.get(a.get("entry"))
+            conflict = conflict_by_incoming.get(a.get("entry"))
+            op = a["op"]
+            if op in ("conflict_rejected", "conflict_queued",
+                      "resolve_keep") and conflict is not None:
+                value_after = conflict.existing.value
+            elif entry is not None:
+                value_after = entry.value
+            else:
+                value_after = None
+            incumbent = challenger = None
+            if conflict is not None:
+                e, i = conflict.existing, conflict.incoming
+                incumbent = {"entry_id": e.id, "value": e.value,
+                             "agent": e.agent, "confidence": e.confidence,
+                             "version": e.version}
+                challenger = {"entry_id": i.id, "value": i.value,
+                              "agent": i.agent, "confidence": i.confidence,
+                              "version": i.version, "supersedes": i.supersedes}
+            elif entry is not None:
+                challenger = {"entry_id": entry.id, "value": entry.value,
+                              "agent": entry.agent,
+                              "confidence": entry.confidence,
+                              "version": entry.version,
+                              "supersedes": entry.supersedes}
+            syncable = op in ("write", "conflict_accepted",
+                              "resolve_accept", "corroborate")
+            out.append({
+                "trace_id": f"dt-{seq:04d}",
+                "ts": a.get("ts"),
+                "op": op,
+                "key": a["key"],
+                "value_after": value_after,
+                "actor": {"agent": a.get("agent"),
+                          "source": a.get("source"),
+                          "confidence": a.get("confidence")},
+                "incumbent": incumbent,
+                "challenger": challenger,
+                "strategy": self.merge_strategy,
+                "resolution": conflict.resolution if conflict else None,
+                "reason": conflict.reason if conflict else None,
+                "sync_status": "local_stub" if syncable
+                               else "skipped_rejected",
+                "idempotency_key": (
+                    f"contextcon:{a['key']}:v{entry.version}:e{entry.id}"
+                    if entry is not None else None),
+            })
+        return out
 
     def snapshot(self) -> dict[str, str]:
         return {k: e.value for k, e in sorted(self._current.items())}

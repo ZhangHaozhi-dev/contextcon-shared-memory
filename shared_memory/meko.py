@@ -298,7 +298,8 @@ class MekoBackedMemory:
     when no key / quota ceiling, and says so instead of failing."""
 
     def __init__(self, memory, client: MekoClient | None = None,
-                 datapack_name: str = "contextcon-shared-memory") -> None:
+                 datapack_name: str = "contextcon-shared-memory",
+                 mcp_client=None) -> None:
         if not callable(getattr(memory, "snapshot", None)):
             raise ValueError("memory must provide snapshot()")
         if client is not None and not (
@@ -312,6 +313,109 @@ class MekoBackedMemory:
         # Honest until connect() actually succeeds: having a key is not
         # the same as being connected to Meko.
         self.mode = "local-stub"
+        # Write-through channel (MCP memory_add); injectable for
+        # offline fake-transport tests. None = local stub only.
+        self.mcp_client = mcp_client
+        self._synced: set[str] = set()       # idempotency keys sent
+        self._pending: list[dict] = []       # queued sync payloads
+        self._quota_stopped = False
+
+    # ---- write-through sync -------------------------------------------
+    _SYNC_OPS = ("write", "conflict_accepted", "resolve_accept",
+                 "corroborate")
+
+    def _sync_text(self, entry, op, agent, source, confidence):
+        idem = f"contextcon:{entry.key}:v{entry.version}:e{entry.id}"
+        if op == "corroborate":
+            idem += f":corroborate:{agent}"
+        text = (f"{idem}\n{entry.key} = {entry.value} "
+                f"(agent={agent}, source={source}, "
+                f"confidence={confidence}, v{entry.version}, "
+                f"supersedes=e{entry.supersedes}, op={op})")
+        return idem, text
+
+    def _try_sync(self, payload) -> str:
+        if payload["idem"] in self._synced:
+            return "synced"
+        if self._quota_stopped:
+            return "queued_local"
+        mcp = self.mcp_client
+        if mcp is None or not getattr(mcp, "available", True):
+            return "local_stub"
+        try:
+            mcp.memory_add(payload["text"], agent_id=payload["agent"])
+        except MekoQuotaError:
+            self._quota_stopped = True
+            self.mode = "local-stub"
+            return "queued_local"
+        except Exception:
+            return "queued_local"
+        self._synced.add(payload["idem"])
+        return "synced"
+
+    def write(self, key, value, *, agent, source, confidence=0.5,
+              tags=()):
+        """Local write first (never lost), then write-through sync of
+        adjudicated facts only. Rejected/queued writes are NOT synced
+        as facts, so rumours cannot pollute semantic search.
+        Returns (entry, sync_status)."""
+        entry = self.memory.write(key, value, agent=agent, source=source,
+                                  confidence=confidence, tags=tags)
+        audit = self.memory.audit_log()
+        op = audit[-1]["op"] if audit else "write"
+        if op not in self._SYNC_OPS:
+            return entry, "skipped_rejected"
+        idem, text = self._sync_text(entry, op, agent, source, confidence)
+        payload = {"idem": idem, "text": text, "agent": agent,
+                   "key": entry.key, "version": entry.version,
+                   "entry_id": entry.id}
+        status = self._try_sync(payload)
+        if status == "queued_local" and all(
+                q["idem"] != idem for q in self._pending):
+            self._pending.append(payload)
+        return entry, status
+
+    def resolve(self, key, *, accept_incoming):
+        entry = self.memory.resolve(key, accept_incoming=accept_incoming)
+        if not accept_incoming:
+            return entry, "skipped_rejected"
+        idem, text = self._sync_text(entry, "resolve_accept", entry.agent,
+                                     entry.source, entry.confidence)
+        payload = {"idem": idem, "text": text, "agent": entry.agent,
+                   "key": entry.key, "version": entry.version,
+                   "entry_id": entry.id}
+        status = self._try_sync(payload)
+        if status == "queued_local" and all(
+                q["idem"] != idem for q in self._pending):
+            self._pending.append(payload)
+        return entry, status
+
+    def flush_pending(self) -> dict:
+        """Retry queued syncs; same-key payloads go version-ascending
+        so an old value never lands after a newer one."""
+        sent = 0
+        remaining = []
+        for payload in sorted(self._pending,
+                              key=lambda q: (q["key"], q["version"])):
+            if self._try_sync(payload) == "synced":
+                sent += 1
+            else:
+                remaining.append(payload)
+        self._pending = remaining
+        return {"sent": sent, "pending": len(remaining)}
+
+    def decision_trace(self, key=None) -> list[dict]:
+        trace = self.memory.decision_trace(key)
+        pending_idem = {q["idem"] for q in self._pending}
+        for rec in trace:
+            idem = rec.get("idempotency_key")
+            if rec["op"] == "corroborate" and rec["actor"].get("agent"):
+                idem = f"{idem}:corroborate:{rec['actor']['agent']}"
+            if idem in self._synced:
+                rec["sync_status"] = "synced"
+            elif idem in pending_idem:
+                rec["sync_status"] = "queued_local"
+        return trace
 
     def connect(self) -> str:
         try:

@@ -22,7 +22,7 @@ to run.
 ```bash
 python3 demo.py                          # three agents, one conflict, provenance
 python3 demo_meko.py                     # Meko wiring, offline by default
-python3 -m unittest discover -s tests -v # 42 tests
+python3 -m unittest discover -s tests -v # 53 tests
 python3 benchmark.py                     # seeded metrics (~15 s, see BENCHMARK.md)
 ```
 
@@ -123,8 +123,15 @@ semantic search (MCP) is for.
   streamable-HTTP JSON-RPC to `https://mcp.mekodata.ai/mcp`
   (initialize → tools/list, 49 tools → conversation_create →
   memory_add → memory_search; probe memory added and retrieved with
-  score, free tier, no card). Local writes are not yet auto-synced to
-  the datapack; MCP add/search is callable today.
+  score, free tier, no card). Local writes now write-through sync to
+  Meko via MCP `memory_add` (`MekoBackedMemory.write`): only
+  adjudicated facts sync (first write / accepted conflict / manual
+  resolve-accept / corroboration); rejected and queued writes are
+  never synced as facts, so rumours cannot pollute semantic search.
+  Sync failure or HTTP 402 queues locally (`flush_pending()` retries,
+  same-key version-ascending, idempotency-key deduped) and never
+  loses the local write or pays. Offline fake-transport benchmark
+  S1-S3 in BENCHMARK.md; live sync rate is not claimed.
 
 ## Repository layout
 
@@ -137,10 +144,20 @@ demo.py                  three-agent conflict demo
 demo_meko.py             Meko wiring demo (offline default, --live to call Meko)
 benchmark.py             seeded metrics; --write regenerates BENCHMARK.md
 docs/index.html          static interactive demo (GitHub-Pages-ready, see DEPLOY.md)
-tests/                   42 unittest cases (store, Meko adapter, benchmark pieces)
+tests/                   53 unittest cases (store, Meko adapter, benchmark pieces)
 PRESENTATION.md          slide outline + <5-minute demo-video script
 DEPLOY.md                zero-cost online-demo hosting verification
 ```
+
+## Answer "why do we believe this?" in 2 minutes
+
+`python3 demo.py --trace` prints the decision-trace as JSONL: one
+record per audit event with `value_after`, `actor`
+(agent/source/confidence), `incumbent` vs `challenger`,
+`resolution`/`reason`, real event `ts`, `sync_status` and the
+`idempotency_key` that also heads the synced Meko text. Grep the key,
+read resolution + reason + actor: that is the whole answer, no
+replaying chat logs. Programmatic: `mem.decision_trace(key)`.
 
 ## Limitations & roadmap
 
@@ -153,8 +170,8 @@ DEPLOY.md                zero-cost online-demo hosting verification
 - Confidence is self-reported by agents; calibrating it per source
   (learning which agents/sources to trust from merge outcomes) is the
   natural next layer — the audit log already records the training data.
-- Write-sync of local writes to the datapack (MCP add/search wired); decision-trace
-  export from the audit log.
+- Live write-through sync rate against real Meko (offline
+  fake-transport S1-S3 pass; live run needs a free key).
 
 ## 中文摘要
 

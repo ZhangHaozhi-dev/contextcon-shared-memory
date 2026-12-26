@@ -31,12 +31,22 @@ Stuffing all 240 entries costs ~5958 tokens (chars/4 estimate); top-5 retrieval 
 
 | Entries | Writes/sec | Search mean | Search p95 |
 |---|---|---|---|
-| 100 | 289328 | 0.622 ms | 0.707 ms |
-| 1000 | 319955 | 7.304 ms | 11.346 ms |
-| 10000 | 288134 | 78.721 ms | 114.08 ms |
+| 100 | 120688 | 0.708 ms | 0.908 ms |
+| 1000 | 143653 | 6.752 ms | 8.914 ms |
+| 10000 | 119824 | 70.368 ms | 83.545 ms |
 
 Search is a linear scan with per-entry tokenisation -- fine at demo scale, the first thing to replace (inverted index locally, Meko semantic search remotely) beyond ~10k entries.
 
 ## Budget guard
 
 Budget 1000 tokens: 10 calls completed, 940 tokens used, then hard stop. Paid fallbacks: 0.
+
+## Write-through + decision-trace (S1-S3, offline fake-transport)
+
+Pre-registered pass lines fixed before the first run. Fake transport only -- these are NOT live Meko sync rates.
+
+| Scenario | Result | Pass line | Verdict |
+|---|---|---|---|
+| S1 sync integrity | 100.0% of 300 adjudicated events, rejected mis-synced 0 | 100%, mis-sync 0 | PASS |
+| S2 outage flush | cleared 100.0%, duplicates 0, out-of-order 0 | 100%, 0, 0 | PASS |
+| S3 trace answerability | three-question 100.0% on 50, field missing 0 | >=98%, missing 0 | PASS |
