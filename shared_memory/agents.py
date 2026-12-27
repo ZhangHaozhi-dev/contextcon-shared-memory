@@ -26,8 +26,14 @@ class Agent:
                           confidence=confidence)
 
     def recall(self, query: str) -> list[str]:
+        # MekoBackedMemory.search takes agent_id (cross-agent semantic
+        # recall); plain SharedMemory.search does not.
+        try:
+            entries = self.memory.search(query, agent_id=self.name)
+        except TypeError:
+            entries = self.memory.search(query)
         return [f"{e.key} = {e.value} (by {e.agent}, src {e.source}, "
-                f"conf {e.confidence})" for e in self.memory.search(query)]
+                f"conf {e.confidence})" for e in entries]
 
     def summarize(self, query: str) -> str:
         facts = self.recall(query)

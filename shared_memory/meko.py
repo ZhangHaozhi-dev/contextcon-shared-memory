@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import os
 import urllib.error
 import urllib.parse
@@ -319,6 +320,8 @@ class MekoBackedMemory:
         self._synced: set[str] = set()       # idempotency keys sent
         self._pending: list[dict] = []       # queued sync payloads
         self._quota_stopped = False
+        self._ingested: set[str] = set()     # remote idem keys read back
+        self.last_recall: dict | None = None  # stats of latest search()
 
     # ---- write-through sync -------------------------------------------
     _SYNC_OPS = ("write", "conflict_accepted", "resolve_accept",
@@ -416,6 +419,144 @@ class MekoBackedMemory:
             elif idem in pending_idem:
                 rec["sync_status"] = "queued_local"
         return trace
+
+    # ---- cross-agent semantic recall (read-back) ---------------------
+    _SYNCED_TEXT = re.compile(
+        r"^contextcon:(?P<idem_key>.+?):v(?P<idem_v>\d+):e\d+"
+        r"(?::corroborate:[^\n]+)?\n"
+        r"(?P<key>.+?) = (?P<value>.*) \(agent=(?P<agent>.+), "
+        r"source=(?P<source>.+), confidence=(?P<conf>[0-9]*\.?[0-9]+), "
+        r"v(?P<v>\d+), supersedes=e\w+, op=(?P<op>\w+)\)$",
+        re.DOTALL)
+
+    @classmethod
+    def _parse_synced(cls, text):
+        """Parse a write-through text back into a fact, or None.
+
+        Only our own adjudicated format is ingested: a semantic hit
+        without parseable provenance (key/agent/source/confidence/
+        version/op) is never turned into a local fact, so free-form
+        memories cannot enter the store unattributed.
+        """
+        if not isinstance(text, str):
+            return None
+        m = cls._SYNCED_TEXT.match(text.strip())
+        if not m or m["idem_key"] != m["key"] \
+                or m["idem_v"] != m["v"] \
+                or m["op"] not in cls._SYNC_OPS:
+            return None
+        try:
+            conf = float(m["conf"])
+        except ValueError:
+            return None
+        if not 0.0 <= conf <= 1.0 or not m["value"].strip():
+            return None
+        return {"idem": text.strip().split("\n", 1)[0],
+                "key": m["key"].strip(), "value": m["value"].strip(),
+                "agent": m["agent"].strip(),
+                "source": m["source"].strip(), "confidence": conf,
+                "version": int(m["v"]), "op": m["op"]}
+
+    def recall_remote(self, query: str, *, agent_id: str = "contextcon",
+                      limit: int = 5) -> dict:
+        """Semantic read-back: another agent/session's adjudicated
+        facts, recalled by meaning (synonyms included) via Meko MCP
+        memory_search and ingested through the same local merge --
+        so a higher-confidence local fact is not silently overwritten
+        by a remote recall, and provenance survives the trip.
+
+        Degrades honestly: no MCP / quota (402) / API failure returns
+        local-only stats with `degraded` set, never raises, never pays.
+        Repeat recalls of the same idempotency key do not re-ingest
+        (no corroboration inflation).
+        """
+        stats = {"remote_hits": 0, "parsed": 0, "ingested": 0,
+                 "skipped_unparsed": 0, "entries": [], "degraded": None}
+        mcp = self.mcp_client
+        if self._quota_stopped:
+            stats["degraded"] = "quota_stopped"
+        elif mcp is None or not getattr(mcp, "available", True) \
+                or not callable(getattr(mcp, "memory_search", None)):
+            stats["degraded"] = "no_mcp"
+        else:
+            try:
+                out = mcp.memory_search(query, agent_id=agent_id,
+                                        limit=limit)
+            except MekoQuotaError:
+                self._quota_stopped = True
+                self.mode = "local-stub"
+                stats["degraded"] = "quota_402"
+                out = None
+            except Exception:
+                stats["degraded"] = "search_failed"
+                out = None
+            results = out.get("results") if isinstance(out, dict) else None
+            if out is not None and not isinstance(results, list):
+                stats["degraded"] = "malformed_results"
+                results = []
+            facts = []
+            for hit in results or []:
+                if not isinstance(hit, dict):
+                    continue
+                stats["remote_hits"] += 1
+                fact = self._parse_synced(hit.get("memory")
+                                          or hit.get("text") or "")
+                if fact is None:
+                    stats["skipped_unparsed"] += 1
+                    continue
+                score = hit.get("score")
+                fact["score"] = score if isinstance(
+                    score, (int, float)) and not isinstance(score, bool) \
+                    else 0.0
+                facts.append(fact)
+            stats["parsed"] = len(facts)
+            # Ingest oldest version first so version chains replay in
+            # order; present best semantic score first.
+            for fact in sorted(facts, key=lambda f: f["version"]):
+                if fact["idem"] in self._ingested:
+                    continue
+                self._ingested.add(fact["idem"])
+                self._synced.add(fact["idem"])  # never echo it back
+                self.memory.write(
+                    fact["key"], fact["value"], agent=fact["agent"],
+                    source=fact["source"],
+                    confidence=fact["confidence"],
+                    tags=("meko-recall",))
+                stats["ingested"] += 1
+            seen = set()
+            for fact in sorted(facts, key=lambda f: -f["score"]):
+                if fact["key"] in seen:
+                    continue
+                seen.add(fact["key"])
+                entry = self.memory.get(fact["key"])
+                if entry is not None:
+                    stats["entries"].append(entry)
+        self.last_recall = {k: v for k, v in stats.items()
+                            if k != "entries"}
+        return stats
+
+    def search(self, query: str, *, limit: int = 5,
+               agent_id: str = "contextcon") -> list:
+        """Hybrid recall behind the SharedMemory.search interface:
+        Meko semantic hits (cross-agent, synonyms) first by score,
+        then local token hits not already returned. This is what
+        Agent.recall() calls, so a fresh agent with an empty local
+        store can recall facts another agent synced earlier."""
+        if not isinstance(limit, int) or isinstance(limit, bool) \
+                or limit <= 0:
+            return []
+        remote = self.recall_remote(query, agent_id=agent_id,
+                                    limit=limit)["entries"]
+        out, seen = [], set()
+        for entry in remote:
+            if entry.key not in seen:
+                seen.add(entry.key)
+                out.append(entry)
+        for entry in self.memory.search(query, limit=limit):
+            if entry.key not in seen:
+                seen.add(entry.key)
+                out.append(entry)
+        return out[:limit]
 
     def connect(self) -> str:
         try:

@@ -22,7 +22,7 @@ to run.
 ```bash
 python3 demo.py                          # three agents, one conflict, provenance
 python3 demo_meko.py                     # Meko wiring, offline by default
-python3 -m unittest discover -s tests -v # 59 tests
+python3 -m unittest discover -s tests -v # 65 tests
 python3 benchmark.py                     # seeded metrics (~15 s, see BENCHMARK.md)
 ```
 
@@ -132,6 +132,22 @@ semantic search (MCP) is for.
   same-key version-ascending, idempotency-key deduped) and never
   loses the local write or pays. Offline fake-transport benchmark
   S1-S3 in BENCHMARK.md; live write-through verified 2026-12-27 (accepted write synced via MCP memory_add and retrieved by memory_search; rejected rumour skipped_rejected; free-tier key, no 402 hit).
+- **Cross-agent semantic recall (read-back, live-verified 2026-12-27):**
+  `MekoBackedMemory.search()` is hybrid recall behind the same
+  interface `Agent.recall()` calls: Meko MCP `memory_search` hits
+  first (by meaning, synonyms included), then local token hits.
+  Only our adjudicated write-through format is ingested -- key,
+  value, agent, source, confidence and version are parsed back and
+  replayed through the local merge, so provenance survives and a
+  higher-confidence local fact is not silently overwritten by a
+  remote recall (the rejection is audited). Free-form semantic hits
+  without parseable provenance are counted and skipped, never turned
+  into unattributed facts; repeat recalls dedupe by idempotency key
+  (no corroboration inflation); no-MCP/402/failure degrades to
+  local-only with `last_recall["degraded"]` set. Live proof: a fresh
+  agent with an empty local store recalled another agent's synced
+  fact from a synonym query sharing no tokens with it, provenance
+  intact (tests/test_recall.py, 6 cases, fake transport).
 
 ## Repository layout
 
@@ -144,7 +160,7 @@ demo.py                  three-agent conflict demo
 demo_meko.py             Meko wiring demo (offline default, --live to call Meko)
 benchmark.py             seeded metrics; --write regenerates BENCHMARK.md
 docs/index.html          static interactive demo (GitHub-Pages-ready, see DEPLOY.md)
-tests/                   59 unittest cases (store, Meko adapter, benchmark pieces)
+tests/                   65 unittest cases (store, Meko adapter, benchmark pieces)
 PRESENTATION.md          slide outline + <5-minute demo-video script
 DEPLOY.md                zero-cost online-demo hosting verification
 ```
@@ -161,9 +177,10 @@ replaying chat logs. Programmatic: `mem.decision_trace(key)`.
 
 ## Limitations & roadmap
 
-- Local retrieval is token overlap: no synonyms, no embeddings (8.3%
-  synonym Hit@1 above). Meko MCP semantic search replaces it behind the
-  same interface.
+- Local retrieval alone is token overlap: no synonyms, no embeddings
+  (8.3% synonym Hit@1 above). With a Meko key, hybrid recall closes
+  that gap via MCP semantic search (above); offline/no-key it remains
+  token-only and says so via `last_recall["degraded"]`.
 - Search is a linear scan (tens of ms mean at 10,000 entries,
   machine-dependent — see BENCHMARK.md): fine at demo scale, first
   thing to index beyond that.
@@ -175,8 +192,9 @@ replaying chat logs. Programmatic: `mem.decision_trace(key)`.
   sources keep raw confidence. This lifts seeded conflict accuracy
   88.7% -> 98.7% (same synthetic setup, BENCHMARK.md) — still
   synthetic, not external validation.
-- Live write-through sync rate against real Meko (offline
-  fake-transport S1-S3 pass; live run needs a free key).
+- Semantic recall ingests only facts in our adjudicated format;
+  other agents' free-form Meko memories are visible to search but
+  deliberately not ingested without provenance.
 
 ## 中文摘要
 
