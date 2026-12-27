@@ -57,7 +57,7 @@ mandatory User-Agent, tested offline against a fake transport (auth
 headers, HTTP 402 free-tier ceiling → hard stop, error messages that
 never leak the key, URL-quoted ids, degrade-to-local on any failure).
 MCP memory add/search 已接通并实测（2026-12-19，Meko MCP v3.2.4，
-49 tools，probe 写入后语义检索命中）；本地写入经 MekoBackedMemory write-through 同步至 Meko（仅裁决后事实同步，拒绝/排队写永不同步为事实；失败/402 本地排队 flush_pending 幂等补发；离线 fake-transport S1–S3 PASS，真连同步率未宣称）。
+49 tools，probe 写入后语义检索命中）；本地写入经 MekoBackedMemory write-through 同步至 Meko（仅裁决后事实同步，拒绝/排队写永不同步为事实；失败/402 本地排队 flush_pending 幂等补发；离线 fake-transport S1–S3 PASS；真连 write-through 2026-12-27 实测：裁决事实经 MCP memory_add 同步并被 memory_search 检索命中，拒绝写 skipped_rejected，免费 key 未触发 402）。
 
 Measured (seeded, synthetic, offline, reproducible with
 `python3 benchmark.py`; full methodology in BENCHMARK.md):

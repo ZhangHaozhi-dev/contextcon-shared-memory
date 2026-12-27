@@ -45,8 +45,9 @@ do not round them into claims they are not (synthetic, offline).
    printed/logged; no key → local degrade, still fully runnable.
 10. **Shipped audit layer + close** — write-through sync of
     adjudicated facts only (rejected/queued writes never sync as
-    facts; failure/402 queues with idempotent flush; live sync rate
-    not claimed), decision-trace JSONL export (`demo.py --trace`),
+    facts; failure/402 queues with idempotent flush; live
+    write-through verified 2026-12-27: accepted fact synced via MCP
+    memory_add and retrieved by memory_search, rumour skipped), decision-trace JSONL export (`demo.py --trace`),
     and `source_reliability()` per-source calibration from the audit
     log. Roadmap: MCP semantic retrieval behind the same interface. Close on the
     audit question: "why does the team believe this?" — answered in
@@ -116,8 +117,8 @@ narration first, never the benchmark honesty sentence.
 - MCP memory add/search wired 2026-12-19 (probe-verified); local
   write-through sync shipped via MekoBackedMemory (adjudicated facts
   only, rejected/queued never sync as facts, failure/402 idempotent
-  queue; offline fake-transport S1–S3 PASS, live sync rate not
-  claimed). Decision-trace JSONL + source_reliability() shipped;
+  queue; offline fake-transport S1–S3 PASS, live write-through
+  verified 2026-12-27 synced+search-hit, rejected skipped). Decision-trace JSONL + source_reliability() shipped;
   59 tests. Note: published video is still the earlier core cut —
   this script is the re-record version, do not claim the video
   shows write-through.

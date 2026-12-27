@@ -131,7 +131,7 @@ semantic search (MCP) is for.
   Sync failure or HTTP 402 queues locally (`flush_pending()` retries,
   same-key version-ascending, idempotency-key deduped) and never
   loses the local write or pays. Offline fake-transport benchmark
-  S1-S3 in BENCHMARK.md; live sync rate is not claimed.
+  S1-S3 in BENCHMARK.md; live write-through verified 2026-12-27 (accepted write synced via MCP memory_add and retrieved by memory_search; rejected rumour skipped_rejected; free-tier key, no 402 hit).
 
 ## Repository layout
 
