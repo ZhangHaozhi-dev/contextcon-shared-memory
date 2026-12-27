@@ -22,7 +22,7 @@ to run.
 ```bash
 python3 demo.py                          # three agents, one conflict, provenance
 python3 demo_meko.py                     # Meko wiring, offline by default
-python3 -m unittest discover -s tests -v # 53 tests
+python3 -m unittest discover -s tests -v # 59 tests
 python3 benchmark.py                     # seeded metrics (~15 s, see BENCHMARK.md)
 ```
 
@@ -89,7 +89,7 @@ Seeded, synthetic, fully offline — reproduce with `python3 benchmark.py`
 
 | Metric | Result |
 |---|---|
-| Conflict-merge accuracy, `confidence` (1,000 true-vs-false collisions, noisy confidence, random order) | **88.7%** |
+| Conflict-merge accuracy, `confidence` (1,000 true-vs-false collisions, noisy confidence, random order) | **98.7%** |
 | Same data, `latest` (last-writer-wins) / `queue` (first-writer kept) | 49.8% / 50.2% |
 | Conflicts detected / provenance complete / audit coverage | 1000/1000 · 100% · 100% |
 | Corroboration false-conflict rate | 0/200 |
@@ -99,7 +99,7 @@ Seeded, synthetic, fully offline — reproduce with `python3 benchmark.py`
 | Budget guard | hard stop at quota, 0 paid fallbacks |
 
 Honesty notes: confidence in the benchmark is noisy (15% of false
-writes are overconfident, 10% of true writes tentative), so 88.7% is a
+writes are overconfident, 10% of true writes tentative), so 98.7% is a
 policy measurement, not a rigged 100%. The synonym-query weakness of
 token overlap is reported, not hidden — it is exactly what Meko's
 semantic search (MCP) is for.
@@ -144,7 +144,7 @@ demo.py                  three-agent conflict demo
 demo_meko.py             Meko wiring demo (offline default, --live to call Meko)
 benchmark.py             seeded metrics; --write regenerates BENCHMARK.md
 docs/index.html          static interactive demo (GitHub-Pages-ready, see DEPLOY.md)
-tests/                   53 unittest cases (store, Meko adapter, benchmark pieces)
+tests/                   59 unittest cases (store, Meko adapter, benchmark pieces)
 PRESENTATION.md          slide outline + <5-minute demo-video script
 DEPLOY.md                zero-cost online-demo hosting verification
 ```
@@ -167,9 +167,14 @@ replaying chat logs. Programmatic: `mem.decision_trace(key)`.
 - Search is a linear scan (tens of ms mean at 10,000 entries,
   machine-dependent — see BENCHMARK.md): fine at demo scale, first
   thing to index beyond that.
-- Confidence is self-reported by agents; calibrating it per source
-  (learning which agents/sources to trust from merge outcomes) is the
-  natural next layer — the audit log already records the training data.
+- Confidence is self-reported by agents, so merge decisions consume
+  the calibration check: after >=3 decided writes, a source's
+  confidence is shrunk by its Laplace-smoothed win rate
+  (`effective_confidence()`, eff = conf*(0.5+0.5*win_rate)), so a
+  repeatedly rejected source cannot win on bluster; cold-start
+  sources keep raw confidence. This lifts seeded conflict accuracy
+  88.7% -> 98.7% (same synthetic setup, BENCHMARK.md) — still
+  synthetic, not external validation.
 - Live write-through sync rate against real Meko (offline
   fake-transport S1-S3 pass; live run needs a free key).
 
@@ -179,5 +184,5 @@ replaying chat logs. Programmatic: `mem.decision_trace(key)`.
 （置信度/最新/人工裁决）而非静默覆盖，全部决策进审计日志；Meko datapack
 做跨 agent 共享持久化，本地层管合并与溯源。纯标准库、零成本、默认离线；
 额度到顶硬停、绝不回落付费 API。指标见 BENCHMARK.md（冲突合并准确率
-88.7% vs 先写/后写基线约 50%，检索 Hit@1 97.9%，上下文 token 省 97.9%）。
+98.7% vs 先写/后写基线约 50%，检索 Hit@1 97.9%，上下文 token 省 97.9%）。
 演示稿与视频脚本见 PRESENTATION.md，在线 demo 零成本托管核查见 DEPLOY.md。

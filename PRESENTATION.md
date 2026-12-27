@@ -32,7 +32,7 @@ do not round them into claims they are not (synthetic, offline).
 6. **Live demo** — `python3 demo.py`: rumour loses, rejection logged,
    reviewer recalls with provenance. Then `docs/index.html` static
    port (same semantics, clickable) if screen-sharing a browser.
-7. **Measured: conflict merge** — 88.7% accuracy vs 49.8% last-writer /
+7. **Measured: conflict merge** — 98.7% accuracy vs 49.8% last-writer /
    50.2% first-writer on identical noisy data (1,000 collisions);
    100% conflict detection, provenance, audit coverage; 0/200 false
    conflicts on corroboration.
@@ -43,10 +43,14 @@ do not round them into claims they are not (synthetic, offline).
 9. **Zero-cost by construction** — stdlib only, offline by default,
    BudgetGuard hard-stops at quota, no paid fallback exists; key never
    printed/logged; no key → local degrade, still fully runnable.
-10. **Roadmap + close** — MCP semantic retrieval behind the same
-    interface, per-source confidence calibration learned from the
-    audit log, decision-trace export. Close on the audit question:
-    "why does the team believe this?" — answered in one lookup.
+10. **Shipped audit layer + close** — write-through sync of
+    adjudicated facts only (rejected/queued writes never sync as
+    facts; failure/402 queues with idempotent flush; live sync rate
+    not claimed), decision-trace JSONL export (`demo.py --trace`),
+    and `source_reliability()` per-source calibration from the audit
+    log. Roadmap: MCP semantic retrieval behind the same interface. Close on the
+    audit question: "why does the team believe this?" — answered in
+    one lookup.
 
 ## Demo-video script (target 4:30, hard limit 5:00)
 
@@ -59,9 +63,9 @@ Record terminal at large font; pre-run each command once off-camera.
 | 0:30–1:00 | Slide 3–4 architecture | "Every write carries who wrote it, from what source, with what confidence. Conflicts are merged by an explicit strategy — never silently overwritten — and every decision lands in an audit log. Meko's datapack is the shared persistence layer underneath; our layer owns merge policy and provenance." [架构：溯源+合并+Meko] |
 | 1:00–2:00 | Terminal: `python3 demo.py` | "Three agents, one memory. The researcher writes the deadline from the official rules page, confidence 0.95. The planner writes a different deadline from memory of a tweet, 0.40. Watch the conflict record: kept existing, 0.4 is less than 0.95. The rumour lost — and the rejection itself is on record. The reviewer then recalls 'deadline budget' and gets facts with their sources attached. Two other strategies ship alongside: latest-writer-wins for fast-moving facts, and a manual queue for facts a human must adjudicate. And when two agents independently write the same value, that's corroboration, recorded as agreement — not a conflict." [现场演示冲突合并] |
 | 2:00–2:40 | Terminal: `python3 demo_meko.py` (+ `--live` only if rehearsed) | "Meko wiring: the adapter speaks the official Datapack REST API — health, datapack create-or-reuse, memory promotion. Offline by default; with a free-tier key it connects to the shared datapack other agents read from. No key, or free quota exhausted, and it degrades to local — it never falls through to a paid API." [Meko 接入与降级] |
-| 2:40–3:40 | BENCHMARK.md / slide 7–8 | "We measured it. One thousand true-versus-false collisions with noisy confidence and random write order: confidence merge is right 88.7% of the time; last-writer-wins and first-writer-wins are both coin flips, about 50%. Retrieval on 240 facts with distractors and mis-tagging: Hit-at-1 97.9%. Synonym queries drop to 8.3% — token overlap can't do semantics, and that's exactly what Meko search replaces. And retrieving top-5 instead of stuffing everything cuts context tokens by 97.9%. Note the setup is deliberately unkind: fifteen percent of the false writes are overconfident, ten percent of the true ones tentative. Eighty-eight point seven is what the policy earns under noisy confidence — and every one of those thousand decisions is in the audit log, with provenance complete on every winner." [真实指标，含短板] |
-| 3:40–4:10 | Slide 9 + tests terminal flash | "Zero cost by construction: pure standard library, 42 tests, a budget guard that hard-stops at quota with zero paid fallbacks, and an API key that is never printed or logged." [零成本与测试] |
-| 4:10–4:30 | Slide 10 | "Next: Meko MCP semantic retrieval behind the same interface, and confidence calibration learned from the audit log. Shared memory shouldn't just remember everything — it should be able to explain itself. Thank you." [路线图收尾] |
+| 2:40–3:40 | BENCHMARK.md / slide 7–8 | "We measured it. One thousand true-versus-false collisions with noisy confidence and random write order: confidence merge is right 98.7% of the time; last-writer-wins and first-writer-wins are both coin flips, about 50%. Retrieval on 240 facts with distractors and mis-tagging: Hit-at-1 97.9%. Synonym queries drop to 8.3% — token overlap can't do semantics, and that's exactly what Meko search replaces. And retrieving top-5 instead of stuffing everything cuts context tokens by 97.9%. Note the setup is deliberately unkind: fifteen percent of the false writes are overconfident, ten percent of the true ones tentative. Ninety-eight point seven is what the calibrated policy earns under noisy confidence — and every one of those thousand decisions is in the audit log, with provenance complete on every winner." [真实指标，含短板] |
+| 3:40–4:10 | Slide 9 + tests terminal flash | "Zero cost by construction: pure standard library, 59 tests, a budget guard that hard-stops at quota with zero paid fallbacks, and an API key that is never printed or logged." [零成本与测试] |
+| 4:10–4:30 | Slide 10 | "Shipped: only adjudicated facts write-through sync to Meko — rejected writes never become facts — with decision traces and per-source calibration from the audit log. Next: MCP semantic retrieval behind the same interface. Shared memory shouldn't just remember everything — it should be able to explain itself. Thank you." [已落码收尾] |
 
 Timing check: ~430 narration words ≈ 3:20 at 130 wpm; the remaining
 ~70 s of the 4:30 target is deliberate pause time for judges to read
@@ -103,12 +107,17 @@ narration first, never the benchmark honesty sentence.
 
 ## Internal status (not for slides)
 
-- HackerEarth registration still blocked by site onboarding fault
-  (retrying) — submission itself needs the account; everything else
-  (repo, video script, docs, metrics) is being made submission-ready
-  in parallel so registration is the only critical path.
+- HackerEarth registration completed: Registered 2026-12-19
+  (evidence/registered-20261219.md); submission form not yet filled —
+  see FORM-FILL-PACK.md for the field-by-field paste pack.
 - Online demo deployed: GitHub Pages from `docs/` at
   https://zhanghaozhi-dev.github.io/contextcon-shared-memory/
   (verified live 2026-12-18; zero-cost options audit in DEPLOY.md).
-- MCP memory add/search wired 2026-12-19 — claim only the probe-verified add/search, not auto-sync
-  beyond "next step".
+- MCP memory add/search wired 2026-12-19 (probe-verified); local
+  write-through sync shipped via MekoBackedMemory (adjudicated facts
+  only, rejected/queued never sync as facts, failure/402 idempotent
+  queue; offline fake-transport S1–S3 PASS, live sync rate not
+  claimed). Decision-trace JSONL + source_reliability() shipped;
+  59 tests. Note: published video is still the earlier core cut —
+  this script is the re-record version, do not claim the video
+  shows write-through.

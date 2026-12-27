@@ -74,6 +74,10 @@ class SharedMemory:
         self._conflicts: list[Conflict] = []
         self._audit: list[dict] = []
         self._ids = itertools.count(1)
+        # Token cache for search: keyed by everything that can change
+        # an entry's searchable text (corroboration merges tags and
+        # may raise confidence, so both are part of the key).
+        self._token_cache: dict[tuple, tuple[set[str], set[str]]] = {}
 
     # ---- write path -----------------------------------------------------
     def write(self, key: str, value: str, *, agent: str, source: str,
@@ -141,9 +145,18 @@ class SharedMemory:
             self._audit.append({"op": "conflict_queued", "ts": time.time(), "key": key,
                                 "agent": agent, "source": source, "confidence": confidence, "entry": entry.id})
             return _copy(existing)
+        # Calibration feedback: once a source has >=3 decided writes,
+        # its self-reported confidence is shrunk by its empirical win
+        # rate (eff = conf * (0.5 + 0.5*win_rate)), so a repeatedly
+        # rejected source cannot win on bluster alone. Both sides are
+        # calibrated symmetrically from the audit log as it stood
+        # before this conflict; cold-start sources keep raw confidence.
+        eff_in = self.effective_confidence(source, entry.confidence)
+        eff_existing = self.effective_confidence(
+            existing.source, existing.confidence)
         incoming_wins = (
             self.merge_strategy == "latest"
-            or entry.confidence >= existing.confidence
+            or eff_in >= eff_existing
         )
         if incoming_wins:
             self._current[key] = entry
@@ -213,8 +226,13 @@ class SharedMemory:
             return []
         scored = []
         for e in self._current.values():
-            key_tokens = _tokens(f"{e.key} {' '.join(e.tags)}")
-            value_tokens = _tokens(e.value)
+            cache_key = (e.id, e.version, e.confidence, e.tags, e.value)
+            cached = self._token_cache.get(cache_key)
+            if cached is None:
+                cached = (_tokens(f"{e.key} {' '.join(e.tags)}"),
+                          _tokens(e.value))
+                self._token_cache[cache_key] = cached
+            key_tokens, value_tokens = cached
             overlap = 2 * len(q & key_tokens) + len(q & value_tokens)
             if overlap:
                 scored.append((overlap * (0.5 + e.confidence), e))
@@ -310,6 +328,60 @@ class SharedMemory:
                     f"contextcon:{a['key']}:v{entry.version}:e{entry.id}"
                     if entry is not None else None),
             })
+        return out
+
+    def effective_confidence(self, source: str, confidence: float) -> float:
+        """Self-reported confidence shrunk by empirical reliability.
+
+        Cold start (<3 decided writes for this source): raw confidence,
+        no penalty for being new. Otherwise eff = conf*(0.5+0.5*win_rate)
+        with the Laplace-smoothed win rate from source_reliability():
+        a source that always loses keeps only ~half its claimed
+        confidence; a source that always wins keeps nearly all of it.
+        """
+        for s in self.source_reliability(by="source"):
+            if s["name"] == source and s["decided"] >= 3:
+                return confidence * (0.5 + 0.5 * s["win_rate"])
+        return confidence
+
+    def source_reliability(self, by: str = "source") -> list[dict]:
+        """Empirical reliability per agent/source, from the audit log.
+
+        Confidence is self-reported; this is the calibration check on
+        it. For each agent (or source) it counts how its writes fared
+        -- accepted as fact, corroborated by another witness, rejected
+        in a conflict, or queued for a human -- and reports a
+        Laplace-smoothed win rate over decided writes, so a source
+        with one lucky write does not read as 100% trustworthy.
+        Queued writes are undecided and excluded from the rate.
+        Sorted most-reliable first; ties by decided volume.
+        """
+        if by not in ("agent", "source"):
+            raise ValueError("by must be 'agent' or 'source'")
+        stats: dict[str, dict] = {}
+        for a in self._audit:
+            name = a.get(by)
+            if not name:
+                continue  # resolve events carry no actor
+            s = stats.setdefault(name, {"name": name, "accepted": 0,
+                                        "corroborated": 0, "rejected": 0,
+                                        "queued": 0})
+            op = a["op"]
+            if op in ("write", "conflict_accepted"):
+                s["accepted"] += 1
+            elif op == "corroborate":
+                s["corroborated"] += 1
+            elif op == "conflict_rejected":
+                s["rejected"] += 1
+            elif op == "conflict_queued":
+                s["queued"] += 1
+        out = []
+        for s in stats.values():
+            decided = s["accepted"] + s["corroborated"] + s["rejected"]
+            wins = s["accepted"] + s["corroborated"]
+            out.append({**s, "decided": decided,
+                        "win_rate": (wins + 1) / (decided + 2)})
+        out.sort(key=lambda s: (-s["win_rate"], -s["decided"], s["name"]))
         return out
 
     def snapshot(self) -> dict[str, str]:

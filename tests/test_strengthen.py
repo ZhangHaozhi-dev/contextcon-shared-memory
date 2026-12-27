@@ -144,5 +144,87 @@ class TestDecisionTrace(unittest.TestCase):
             mem.decision_trace(123)
 
 
+class TestSourceReliability(unittest.TestCase):
+    def test_calibration_counts_and_smoothing(self):
+        mem = SharedMemory()
+        mem.write("deadline", "2027-01-18", agent="researcher",
+                  source="official rules", confidence=0.95)
+        mem.write("deadline", "2027-01-19", agent="planner",
+                  source="a tweet", confidence=0.4)  # rejected
+        mem.write("deadline", "2027-01-18", agent="reviewer",
+                  source="official rules", confidence=0.9)  # corroborates
+        by_source = {s["name"]: s for s in mem.source_reliability()}
+        official = by_source["official rules"]
+        self.assertEqual((official["accepted"], official["corroborated"],
+                          official["rejected"], official["decided"]),
+                         (1, 1, 0, 2))
+        # Laplace-smoothed: 2/2 wins reads as 3/4, not a rigged 100%.
+        self.assertAlmostEqual(official["win_rate"], 0.75)
+        tweet = by_source["a tweet"]
+        self.assertEqual((tweet["rejected"], tweet["decided"]), (1, 1))
+        self.assertAlmostEqual(tweet["win_rate"], 1 / 3)
+        # Most reliable first.
+        self.assertEqual(mem.source_reliability()[0]["name"],
+                         "official rules")
+        by_agent = {s["name"]: s
+                    for s in mem.source_reliability(by="agent")}
+        self.assertEqual(by_agent["planner"]["rejected"], 1)
+
+    def test_queued_excluded_and_bad_grouping_rejected(self):
+        mem = SharedMemory(merge_strategy="queue")
+        mem.write("k", "v1", agent="a", source="s1", confidence=0.9)
+        mem.write("k", "v2", agent="b", source="s2", confidence=0.9)
+        stats = {s["name"]: s for s in mem.source_reliability()}
+        self.assertEqual(stats["s2"]["queued"], 1)
+        self.assertEqual(stats["s2"]["decided"], 0)
+        self.assertAlmostEqual(stats["s2"]["win_rate"], 0.5)
+        with self.assertRaises(ValueError):
+            mem.source_reliability(by="key")
+
+    def test_search_cache_stays_correct_after_corroboration(self):
+        mem = SharedMemory()
+        mem.write("deadline", "january", agent="a", source="s",
+                  confidence=0.5)
+        self.assertEqual([e.key for e in mem.search("deadline")],
+                         ["deadline"])  # populates the token cache
+        # Corroboration merges a new tag; cached tokens must not hide it.
+        mem.write("deadline", "january", agent="b", source="s2",
+                  confidence=0.9, tags=("hackathon",))
+        self.assertEqual([e.key for e in mem.search("hackathon")],
+                         ["deadline"])
+
+
+class CalibrationFeedbackTests(unittest.TestCase):
+    def test_repeatedly_rejected_source_cannot_win_on_bluster(self):
+        mem = SharedMemory()
+        mem.write("fact", "true", agent="a", source="official",
+                  confidence=0.9)
+        for i in range(3):  # bad source loses 3 conflicts
+            mem.write("fact", f"rumour{i}", agent="b", source="tweet",
+                      confidence=0.5)
+        # Raw 0.99 > 0.9, but calibrated eff ~0.99*0.6=0.59 loses.
+        result = mem.write("fact", "big rumour", agent="b",
+                           source="tweet", confidence=0.99)
+        self.assertEqual(result.value, "true")
+
+    def test_cold_start_source_keeps_raw_confidence(self):
+        mem = SharedMemory()
+        mem.write("fact", "old", agent="a", source="official",
+                  confidence=0.9)
+        result = mem.write("fact", "new", agent="b", source="fresh",
+                           confidence=0.95)
+        self.assertEqual(result.value, "new")
+        self.assertEqual(mem.effective_confidence("unknown", 0.7), 0.7)
+
+    def test_reliable_source_keeps_nearly_all_confidence(self):
+        mem = SharedMemory()
+        for i in range(4):
+            mem.write(f"k{i}", "v", agent="a", source="official",
+                      confidence=0.8)
+        eff = mem.effective_confidence("official", 0.8)
+        self.assertGreater(eff, 0.72)  # win_rate 5/6 -> factor ~0.917
+        self.assertLessEqual(eff, 0.8)
+
+
 if __name__ == "__main__":
     unittest.main()

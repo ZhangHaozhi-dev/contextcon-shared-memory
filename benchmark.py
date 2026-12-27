@@ -449,7 +449,7 @@ def render_markdown(r: dict) -> str:
                      f"{row['search_mean_ms']} ms | {row['search_p95_ms']} ms |")
     lines += [
         "",
-        "Search is a linear scan with per-entry tokenisation -- fine at "
+        "Search is a linear scan over cached per-entry tokens -- fine at "
         "demo scale, the first thing to replace (inverted index locally, "
         "Meko semantic search remotely) beyond ~10k entries.",
         "",

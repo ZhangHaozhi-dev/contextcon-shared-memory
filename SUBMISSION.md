@@ -52,16 +52,16 @@ with zero paid fallbacks, by construction.
 How Meko is used: Meko is the shared persistence layer underneath — the
 datapack other agents connect to. `shared_memory/meko.py` implements the
 official Datapack REST API (health, datapack list/create/describe,
-memory promotion, ensure-datapack reuse-or-create) with bearer auth +
+memory promotion, ensure-datapack reuse-or-create) with bearer-token auth +
 mandatory User-Agent, tested offline against a fake transport (auth
 headers, HTTP 402 free-tier ceiling → hard stop, error messages that
 never leak the key, URL-quoted ids, degrade-to-local on any failure).
 MCP memory add/search 已接通并实测（2026-12-19，Meko MCP v3.2.4，
-49 tools，probe 写入后语义检索命中）；本地写入自动同步 datapack 未做，如实标注。
+49 tools，probe 写入后语义检索命中）；本地写入经 MekoBackedMemory write-through 同步至 Meko（仅裁决后事实同步，拒绝/排队写永不同步为事实；失败/402 本地排队 flush_pending 幂等补发；离线 fake-transport S1–S3 PASS，真连同步率未宣称）。
 
 Measured (seeded, synthetic, offline, reproducible with
 `python3 benchmark.py`; full methodology in BENCHMARK.md):
-conflict-merge accuracy 88.7% (confidence) vs 49.8% last-writer-wins /
+conflict-merge accuracy 98.7% (confidence) vs 49.8% last-writer-wins /
 50.2% first-writer on 1,000 true-vs-false collisions with noisy
 confidence; 100% conflict detection, provenance completeness and audit
 coverage; 0/200 corroboration false conflicts; retrieval Hit@1 97.9%,
@@ -70,7 +70,7 @@ Hit@1 8.3% — the token-overlap limit Meko semantic search closes,
 reported not hidden; context tokens per query ~5,958 → ~127 (−97.9%).
 
 Zero cost: pure Python standard library, no install, no network and no
-API key needed to run the demo, 53 tests or benchmark; the Meko key
+API key needed to run the demo, 59 tests or benchmark; the Meko key
 (if present) is read from env/0600 file, never printed or logged, and
 the free-tier ceiling stops work instead of paying.
 
